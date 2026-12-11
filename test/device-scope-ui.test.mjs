@@ -172,15 +172,17 @@ test('actual device page synchronizes offline controls and recovers from bodyles
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   window.HTMLDialogElement.prototype.show = function () { this.open = true; };
   window.HTMLDialogElement.prototype.close = function () { this.open = false; };
-  let contextOffline = true, statusReads = 0, desktopConnected = true, statusGate = null;
+  let coldOffline = true, contextOffline = true, statusReads = 0, desktopConnected = true, statusGate = null, expired = false;
   const status = () => ({ connected: desktopConnected, canSend: true, sendScope: 'all-local', defaultThreadId: THREAD, executionControl: true, error: desktopConnected ? null : { code: 'DESKTOP_UNAVAILABLE', message: 'Unavailable' } });
   window.fetch = async (path, options = {}) => {
     requests.push({ path, ...options });
     const route = path.slice(`/devices/${A}`.length);
-    if (route === '/context' || route === '/api/access') return json({ user: { id: 'account-a' }, device: { id: A, name: 'Fixture PC', online: true }, mode: 'hub' });
+    if (route === '/context' || route === '/api/access') return json({ user: { id: 'account-a' }, device: { id: A, name: 'Fixture PC', online: !coldOffline }, mode: 'hub' });
     if (route === '/api/status') {
       statusReads += 1;
       if (statusGate) await statusGate;
+      if (expired) return json({ code: 'LOGIN_REQUIRED' }, 401);
+      if (coldOffline) return json({ code: 'DEVICE_OFFLINE' }, 503);
       if (desktopConnected && options.headers?.['If-None-Match']) return new Response(null, { status: 304 });
       return new Response(JSON.stringify(status()), { headers: { ETag: desktopConnected ? '"online"' : '"desktop-offline"' } });
     }
@@ -199,6 +201,15 @@ test('actual device page synchronizes offline controls and recovers from bodyles
   }
   source = source.replace(/^import \{([^}]+)\} from "(\.\/[^"\n]+)";$/gm, (_, names, path) => `const {${names.replace(/\s+as\s+/g, ':')}} = globalThis.__modules[${JSON.stringify(path)}];`); window.eval(source);
   const until = async predicate => { for (let i = 0; i < 100; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 5)); } assert.fail('Device page state timeout'); };
+  await until(() => doc.getElementById('connection').dataset.state === 'disconnected' && statusReads > 0);
+  assert.equal(doc.getElementById('connectionText').textContent, '设备离线');
+  assert.equal(doc.getElementById('topDeviceName').textContent, 'Fixture PC');
+  assert.equal(doc.getElementById('deviceBack').getAttribute('href'), '/');
+  assert.equal(doc.getElementById('deviceBack').hidden, false);
+  assert.equal(doc.getElementById('conversation').dataset.connectionView, 'empty');
+  assert.equal(doc.getElementById('connectionRecoveryTitle').textContent, '此页暂无会话内容');
+  coldOffline = false;
+  doc.getElementById('retryConnection').click();
   await until(() => doc.getElementById('threadTitle').textContent === 'Fixture task');
   const input = doc.getElementById('promptInput'); input.value = 'Unsent draft'; input.dispatchEvent(new window.Event('input'));
   assert.equal(doc.getElementById('sendButton').disabled, false);
@@ -210,6 +221,8 @@ test('actual device page synchronizes offline controls and recovers from bodyles
   doc.getElementById('contextToggle').click();
   await until(() => doc.getElementById('connectionText').textContent === '设备离线');
   assert.equal(doc.getElementById('connection').dataset.state, 'disconnected');
+  assert.equal(doc.getElementById('conversation').dataset.connectionView, 'cached');
+  assert.match(doc.getElementById('connectionRecoveryDetail').textContent, /上次读取于 .+草稿仍可编辑/);
   assert.equal(doc.getElementById('sendButton').disabled, true);
   assert.equal(input.value, 'Unsent draft');
   statusGate = null; releaseStatus();
@@ -228,5 +241,10 @@ test('actual device page synchronizes offline controls and recovers from bodyles
   doc.getElementById('retryThreadButton').click();
   await tick(); await tick();
   assert.equal(doc.getElementById('connectionText').textContent, '等待 Codex');
+  expired = true;
+  doc.getElementById('refreshButton').click();
+  await until(() => doc.getElementById('connectionText').textContent === '需要登录');
+  assert.equal(doc.getElementById('retryConnection').hidden, true);
+  assert.equal(doc.getElementById('recoverySignIn').hidden, false);
   assert.equal(requests.some(request => request.method && request.method !== 'GET'), false);
 });

@@ -1042,7 +1042,7 @@ test('unexpected POST 304 preserves the draft and delivery lock until read-only 
   ui.doc.getElementById('composer').dispatchEvent(new ui.window.Event('submit', { cancelable: true }));
   assert.equal(ui.requests.filter(call => call.method === 'POST').length, 1);
   accepted = true;
-  [...ui.doc.querySelectorAll('#notice button')].find(button => button.textContent === '重新核对回执').click();
+  [...ui.doc.querySelectorAll('#notice button')].find(button => button.textContent === '查询接收回执').click();
   await until(() => !ui.window.sessionStorage.getItem(`codex-mobile-unknown:${A}`), 'read-only receipt recovery');
   assert.equal(ui.requests.filter(call => call.method === 'POST').length, 1);
   assert.equal(input.value, '');
@@ -1869,7 +1869,7 @@ test('manual retry after not_found reuses the saved request id and payload', asy
   await until(() => ui.requests.some(call => call.path === `/api/thread-creations/${R}`), 'not found recovery state');
   ui.doc.querySelector('#newThreadButton').click();
   await until(() => ui.doc.querySelector('#createRetry').hidden === false, 'manual retry action');
-  assert.match(ui.doc.querySelector('#createRecoveryState').textContent, /请先核对会话列表/);
+  assert.match(ui.doc.querySelector('#createRecoveryState').textContent, /确认未创建后，可重试原请求。.*Codex 会话列表中查找「Same request」/);
   assert.doesNotMatch(ui.doc.querySelector('#createRecoveryState').textContent, /不会创建第二个/);
   ui.doc.querySelector('#createRetry').click();
   await until(() => submitted, 'manual retry dispatched');
@@ -2036,8 +2036,10 @@ test('viewing and refreshing a child preserves main URL, selection, draft, scrol
 
 test('only confirmed child IDs leave the ordinary sidebar; a legitimate unnamed root remains', async t => {
   const list = [...rows.map(row => row.id === B ? { ...row, title: '未命名对话' } : row), { id: CHILD, title: '未命名对话', status: 'idle' }];
+  let refreshing = false;
   const ui = await mount(t, call => {
     if (call.path === '/api/threads') return response({ threads: list });
+    if (refreshing && call.path === '/api/sidebar-order') return response({ revision: 1, order: { projects: ['project-two', 'project-one'], threads: {} } });
     if (call.path === `/api/threads/${A}/context`) return response(childContext());
     if (call.path === `/api/threads/${CHILD}`) return response(childSnapshot());
   }, { expectedRows: 4 });
@@ -2048,8 +2050,9 @@ test('only confirmed child IDs leave the ordinary sidebar; a legitimate unnamed 
   assert.equal(ui.doc.querySelector('.task-row[data-order-id="' + B + '"] .task-title').textContent, '未命名对话');
   assert.equal(ui.doc.querySelectorAll('.task-item').length, 3);
   assert.deepEqual(JSON.parse(ui.window.sessionStorage.getItem('codex-mobile-subagent-threads')), [CHILD]);
+  refreshing = true;
   ui.doc.getElementById('refreshTasks').click();
-  await until(() => ui.requests.filter(call => call.path === '/api/threads').length >= 2, 'sidebar refresh');
+  await until(() => ui.doc.getElementById('orderState').textContent === '网页排序 · 已保存', 'sidebar refresh applied');
   assert.equal(ui.doc.querySelector('.task-row[data-order-id="' + CHILD + '"]'), null);
   assert.ok(ui.doc.querySelector('.task-row[data-order-id="' + B + '"]'));
   assert.equal(ui.requests.some(call => call.method && call.method !== 'GET'), false);
@@ -2134,7 +2137,7 @@ test('switching web language immediately retains drafts, conversation, scroll, s
   }, { language: 'en-US' });
   const change = (id, value) => { const node = ui.doc.getElementById(id); node.value = value; node.dispatchEvent(new ui.window.Event('change', { bubbles: true })); };
   assert.equal(ui.doc.documentElement.lang, 'en');
-  assert.equal(ui.doc.getElementById('promptInput').placeholder, 'Send a message…');
+  assert.equal(ui.doc.getElementById('promptInput').placeholder, 'Message…');
   const prompt = ui.doc.getElementById('promptInput'); prompt.value = '用户草稿：已完成'; prompt.dispatchEvent(new ui.window.Event('input'));
   const transcript = ui.doc.getElementById('transcript'), original = transcript.querySelector('.turn'); transcript.scrollTop = 123;
   ui.doc.getElementById('modelSettingsButton').click(); change('messageModel', 'gpt-6-luna'); change('messageThinking', 'high');

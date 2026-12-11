@@ -31,42 +31,58 @@
         <div class="setup-step">
           <div class="step-heading"><span class="step-number">1</span><h2>服务器</h2></div>
           <label for="server">HTTPS 服务器地址</label>
-          <div class="server-row"><input id="server" name="server" type="text" inputmode="url" placeholder="https://bridge.example.com" maxlength="2048" required spellcheck="false"><button id="openSetup" type="button" class="secondary"><img src="../icons/external-link.svg" alt="">打开网页登录</button></div>
+          <div class="server-row"><input id="server" name="server" type="text" inputmode="url" placeholder="https://bridge.example.com" maxlength="2048" required spellcheck="false" aria-describedby="serverHint"><button id="openSetup" type="button" class="secondary"><img src="../icons/external-link.svg" alt="">打开网页登录</button></div>
+          <p id="serverHint" class="muted setup-hint">向服务器管理员获取网址。首次注册使用邀请码。</p>
         </div>
         <div class="setup-step">
-          <div class="step-heading"><span class="step-number">2</span><h2>这台电脑</h2></div>
-          <label for="deviceName">设备名称</label>
-          <input id="deviceName" name="deviceName" maxlength="80" required>
-          <label for="pairingCode">网页生成的配对码</label>
-          <div class="code-row"><input id="pairingCode" name="pairingCode" type="password" maxlength="43" minlength="43" pattern="[A-Za-z0-9_-]{43}" required spellcheck="false" autocomplete="off"><button id="pasteCode" type="button" class="icon-button bordered" title="粘贴配对码" aria-label="粘贴配对码"><img src="../icons/clipboard-paste.svg" alt=""></button></div>
-          <button id="pasteInformation" type="button" class="text-button"><img src="../icons/clipboard-paste.svg" alt="">粘贴完整配对信息</button>
+          <div class="step-heading"><span class="step-number">2</span><h2>配对信息</h2></div>
+          <div class="pairing-handoff">
+            <p id="pairingHint" class="muted setup-hint">在网页「我的设备」生成配对码，复制配对信息后在这里粘贴。</p>
+            <button id="pasteInformation" type="button" class="secondary" aria-describedby="pairingHint"><img src="../icons/clipboard-paste.svg" alt="">粘贴配对信息</button>
+          </div>
+          <div class="pairing-fields">
+            <div><label for="deviceName">设备名称</label><input id="deviceName" name="deviceName" maxlength="80" required></div>
+            <div><label for="pairingCode">配对码</label><div class="code-row"><input id="pairingCode" name="pairingCode" type="password" maxlength="43" minlength="43" pattern="[A-Za-z0-9_-]{43}" required spellcheck="false" autocomplete="off"><button id="pasteCode" type="button" class="icon-button bordered" title="粘贴配对码" aria-label="粘贴配对码"><img src="../icons/clipboard-paste.svg" alt=""></button></div></div>
+          </div>
         </div>
-        <div class="pair-actions"><button id="pairButton" type="submit"><img src="../icons/link.svg" alt="">配对并连接</button><span id="pairProgress" class="muted" hidden>正在配对…</span></div>
+        <div class="pair-actions"><button id="pairButton" type="submit"><img src="../icons/link.svg" alt="">配对并连接</button><span id="pairProgress" class="muted" role="status"></span></div>
       </form>
     </section>
     <section id="connectionView" hidden>
       <div class="connection-heading"><div class="state-mark" id="stateMark"><img id="stateIcon" src="../icons/plug.svg" alt=""></div><div><h1 id="connectionHeading">正在检查连接</h1><p id="connectionDescription" class="muted"></p></div></div>
       <dl class="connection-details"><div><dt>这台电脑</dt><dd id="computerValue"></dd></div><div><dt>服务器</dt><dd id="serverValue"></dd></div></dl>
       <div class="service-status"><div><img src="../icons/link.svg" alt=""><span>服务器连接</span><strong id="serverStatus">正在检查</strong></div><div><img src="../icons/monitor.svg" alt=""><span>本机 Codex</span><strong id="codexStatus">正在检查</strong></div></div>
-      <div class="actions"><button id="connectButton"><img src="../icons/plug.svg" alt="">连接</button><button id="disconnectButton" class="secondary"><img src="../icons/unplug.svg" alt="">断开连接</button><button id="retryButton" class="secondary"><img src="../icons/plug.svg" alt="">重试连接</button></div>
-      <div class="actions secondary-actions"><button id="openHub" class="secondary"><img src="../icons/external-link.svg" alt="">打开网页</button><button id="openCodex" class="secondary"><img src="../icons/external-link.svg" alt="">打开 Codex</button></div>
-      <p id="startupSummary" class="muted compact"></p>
+      <div class="actions connection-actions">
+        <button id="connectButton"><img src="../icons/plug.svg" alt="">连接</button>
+        <button id="retryButton"><img src="../icons/plug.svg" alt="">重试连接</button>
+        <button id="openHub" class="secondary"><img src="../icons/external-link.svg" alt="">打开网页</button>
+        <button id="openCodex" class="secondary"><img src="../icons/external-link.svg" alt="">打开 Codex</button>
+        <button id="disconnectButton" class="secondary"><img src="../icons/unplug.svg" alt="">断开连接</button>
+      </div>
+      <p id="startupSummary" class="muted"></p>
     </section>
     <section id="settingsView" hidden>
       <div class="section-heading"><h1>设置</h1><button id="backSettings" class="icon-button" title="返回" aria-label="返回"><img src="../icons/arrow-left.svg" alt=""></button></div>
-      <div class="settings-section"><label for="language">语言</label><select id="language"><option value="zh-CN">中文</option><option value="en">English</option></select></div>
-      <div class="settings-section"><h2>连接</h2><label class="toggle-row" for="autoStart"><span>Windows 登录后自动连接</span><input id="autoStart" type="checkbox" role="switch"></label><button id="changeServer" class="text-button"><img src="../icons/link.svg" alt="">更换服务器</button></div>
       <div class="settings-section collaboration-section">
         <h2>电脑协作</h2>
-        <label class="toggle-row" for="controlEnabled"><span>本机 Codex 指挥其他电脑</span><input id="controlEnabled" type="checkbox" role="switch"></label>
-        <label class="toggle-row" for="receiveEnabled"><span>允许其他电脑指挥本机</span><input id="receiveEnabled" type="checkbox" role="switch"></label>
+        <div class="collaboration-direction">
+          <h3><label class="toggle-row" for="controlEnabled"><span>从这台电脑派任务</span><input id="controlEnabled" type="checkbox" role="switch" aria-describedby="controlHint"></label></h3>
+          <p id="controlHint" class="muted">在目标电脑开启接收，授权这台电脑和所需项目。在本机启用并保存后，完全退出并重新打开 Codex。</p>
+          <div id="collaborationRegistration" class="registration-status" role="status" hidden></div>
+        </div>
+        <div class="collaboration-direction">
+          <h3><label class="toggle-row" for="receiveEnabled"><span>允许其他电脑向本机派任务</span><input id="receiveEnabled" type="checkbox" role="switch" aria-describedby="receiveHint"></label></h3>
+          <p id="receiveHint" class="muted">在这里选择哪些同账号电脑可以派任务、可以访问哪些本机项目。</p>
+          <div class="collaboration-group" hidden><h4>允许发起任务的电脑</h4><div id="collaborationDevices" class="collaboration-options"></div></div>
+          <div class="collaboration-group" hidden><h4>允许访问的本机项目</h4><div id="collaborationProjects" class="collaboration-options"></div></div>
+        </div>
+        <div class="actions collaboration-actions"><button id="saveCollaboration">保存协作设置</button><button id="refreshCollaboration" class="secondary">刷新协作状态</button></div>
+        <p id="collaborationMessage" class="muted" role="status"></p>
         <p id="collaborationSummary" class="muted collaboration-summary" role="status"></p>
         <p class="muted collaboration-note">项目授权限制可调度或读取的任务与文件；实际执行权限由目标电脑的 Codex 配置与审批决定。使用各电脑现有 Codex 和模型服务配置，无需另设密钥。</p>
-        <div class="collaboration-group"><h3>同一账号下的电脑</h3><div id="collaborationDevices" class="collaboration-options"></div></div>
-        <div class="collaboration-group"><h3>允许访问的本机项目</h3><div id="collaborationProjects" class="collaboration-options"></div></div>
-        <p id="collaborationMessage" class="muted" role="status"></p>
-        <div class="actions secondary-actions"><button id="saveCollaboration">保存</button></div>
       </div>
+      <div class="settings-section"><h2>连接</h2><label class="toggle-row" for="autoStart"><span>Windows 登录后自动连接</span><input id="autoStart" type="checkbox" role="switch"></label><button id="changeServer" class="text-button"><img src="../icons/link.svg" alt="">更换服务器</button></div>
+      <div class="settings-section"><label for="language">语言</label><select id="language"><option value="zh-CN">中文</option><option value="en">English</option></select></div>
       <div class="settings-section"><h2>应用更新</h2><label class="toggle-row" for="automaticUpdates"><span>自动检查更新</span><input id="automaticUpdates" type="checkbox" role="switch" checked></label><dl class="diagnostics"><div><dt>当前版本</dt><dd id="currentVersion"></dd></div><div><dt>最新版本</dt><dd id="latestVersion"></dd></div><div><dt>上次检查</dt><dd id="lastUpdateCheck"></dd></div></dl><p id="updateMessage" class="muted" role="status"></p><div class="actions secondary-actions"><button id="checkUpdate" class="secondary">检查更新</button><button id="downloadUpdate" hidden>下载并升级</button></div><p class="muted">更新来自 GitHub 官方发布。升级会保留配对和设置。</p></div>
       <div class="settings-section"><div class="section-heading"><h2>诊断</h2><button id="copyDiagnostics" class="text-button"><img src="../icons/clipboard-paste.svg" alt="">复制</button></div><dl id="diagnostics" class="diagnostics"><div><dt>安装目录</dt><dd id="installDirectory"></dd></div><div><dt>WebView2</dt><dd id="webviewVersion"></dd></div><div><dt>连接状态</dt><dd id="diagnosticState"></dd></div></dl></div>
       <div class="settings-section reset-section">

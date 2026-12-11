@@ -24,9 +24,18 @@ import { createAgentViewer } from "./agent-viewer.js";
       ? await loadDeviceContext({ window, fetchImpl: (...args) => fetch(...args) })
       : createDeviceContext({ pathname: window.location.pathname, window, fetchImpl: (...args) => fetch(...args) });
   } catch (error) {
-    const notice = document.createElement("p"); i18n.text(notice, () => error.message);
-    const back = document.createElement("a"); back.href = "/"; i18n.text(back, () => t("返回设备列表 / 登录"));
-    document.body.replaceChildren(notice, back); return;
+    const recovery = document.createElement("main");
+    recovery.className = "startup-recovery";
+    const heading = document.createElement("h1");
+    i18n.text(heading, () => t(error.status === 401 ? "需要登录" : "无法打开设备"));
+    const notice = document.createElement("p");
+    i18n.text(notice, () => t(error.message));
+    const back = document.createElement("a");
+    back.href = "/";
+    i18n.text(back, () => t(error.status === 401 ? "重新登录" : "返回设备列表"));
+    recovery.append(heading, notice, back);
+    document.body.replaceChildren(recovery);
+    return;
   }
   const sessionStorage = deviceScope.sessionStorage, localStorage = deviceScope.localStorage;
   const scopedFetch = (...args) => deviceScope.fetch(...args);
@@ -51,6 +60,7 @@ import { createAgentViewer } from "./agent-viewer.js";
   const AGENT_IDS_KEY = "codex-mobile-subagent-threads";
   const PINNED_KEY = "codex-mobile-pinned-threads";
   const PROJECT_OPEN_KEY = "codex-mobile-open-projects";
+  const FONT_SIZE_KEY = "codex-mobile-font-size";
   const SAFE_REJECTION_CODES = new Set(["DEVICE_OFFLINE", "LOGIN_REQUIRED", "INVALID_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "METHOD_NOT_ALLOWED", "SEND_DISABLED", "SEND_BUSY", "LIMIT_REACHED", "CONFLICT", "UNSUPPORTED_THREAD", "DESKTOP_REJECTED", "DESKTOP_UNAVAILABLE", "DELIVERY_STORE_UNAVAILABLE", "MANAGEMENT_DISABLED", "MANAGEMENT_UNAVAILABLE", "CONTROL_DISABLED", "CONTROL_UNAVAILABLE", "TURN_CHANGED"]);
   const deliveryIsUnknown = error => !SAFE_REJECTION_CODES.has(error.code);
   SAFE_REJECTION_CODES.add("MODEL_UNAVAILABLE");
@@ -61,6 +71,10 @@ import { createAgentViewer } from "./agent-viewer.js";
   const $ = (id) => document.getElementById(id);
   const ui = {
     connection: $("connection"), connectionText: $("connectionText"), drawerDeviceRow: $("drawerDeviceRow"), drawerDeviceName: $("drawerDeviceName"), drawerDeviceState: $("drawerDeviceState"), drawerMore: $("drawerMoreDialog"), drawerMoreButton: $("drawerMoreButton"), drawerMoreClose: $("drawerMoreClose"), menuButton: $("menuButton"), drawer: $("taskDrawer"),
+    topbar: document.querySelector(".topbar"), topDeviceName: $("topDeviceName"), deviceBack: $("deviceBack"), conversation: $("conversation"),
+    connectionRecovery: $("connectionRecovery"), connectionRecoveryTitle: $("connectionRecoveryTitle"), connectionRecoveryDetail: $("connectionRecoveryDetail"),
+    retryConnection: $("retryConnection"), recoverySignIn: $("recoverySignIn"), threadContext: $("threadContext"), mobileContextToggle: $("mobileContextToggle"),
+    threadMore: $("threadMoreDialog"), threadMoreButton: $("threadMoreButton"), threadMoreClose: $("threadMoreClose"), mobileFontControl: $("mobileFontControl"),
     scrim: $("drawerScrim"), closeDrawer: $("closeDrawer"), taskList: $("taskList"), taskCount: $("taskCount"),
     refreshTasks: $("refreshTasks"), refreshButton: $("refreshButton"), taskSearch: $("taskSearch"),
     title: $("threadTitle"), subtitle: $("threadSubtitle"), status: $("threadStatus"), details: $("threadDetails"),
@@ -70,7 +84,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     welcome: $("welcomeState"), composer: $("composer"), input: $("promptInput"), send: $("sendButton"),
     composerHint: $("composerHint"), fontControl: $("fontControl"), fontSizeValue: $("fontSizeValue"),
     fontDialog: $("fontDialog"), fontRange: $("fontRange"), fontReadout: $("fontReadout"),
-    fontDecrease: $("fontDecrease"), fontIncrease: $("fontIncrease"), sortToggle: $("sortToggle"),
+    fontDecrease: $("fontDecrease"), fontIncrease: $("fontIncrease"), fontReset: $("fontReset"), sortToggle: $("sortToggle"),
     resetOrder: $("resetOrder"), orderState: $("orderState"), threadLoadState: $("threadLoadState"),
     threadLoadText: $("threadLoadText"), retryThread: $("retryThreadButton"), newMessages: $("newMessagesButton"),
     actionDialog: $("threadActionDialog"), actionForm: $("threadActionForm"), actionTitle: $("threadActionTitle"),
@@ -87,6 +101,8 @@ import { createAgentViewer } from "./agent-viewer.js";
     createRetry: $("createRetry"), checkCreateReceipt: $("checkCreateReceipt"), enterCreatedFromDialog: $("enterCreatedFromDialog"),
     creationResult: $("creationResult"), creationResultText: $("creationResultText"), enterCreatedThread: $("enterCreatedThread")
   };
+  const narrowLayout = window.matchMedia("(max-width: 759px)");
+  let fontSizePreference = null;
   i18n.text(ui.newThreadLabel, () => i18n.language === "en" ? "New" : "新建会话");
   const modelUI = { button: $("modelSettingsButton"), label: $("modelSettingsLabel"), dialog: $("modelSettingsDialog"), model: $("messageModel"), thinking: $("messageThinking"), permission: $("messagePermission"), message: $("modelSettingsState"), createModel: $("createModel"), createThinking: $("createThinking") };
   const followupUI = { dialog: $("followupDraftDialog"), preview: $("followupDraftPreview"), cancel: $("followupDraftCancel"), append: $("followupDraftAppend") };
@@ -144,7 +160,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     callerThreadId: null, pagingInitialized: false, drafts: new Map(), unknownSends: new Set(), statusSnapshot: null,
     pinnedOverrides: readPinnedOverrides(), expandedProjects: readExpandedProjects(), openDetails: new Map(), taskDetailsOpen: new Map(), taskListFingerprint: "",
     sendDisabledReason: "", sendMode: "message", pendingMessages: [], pendingByThread: new Map(), readController: null, selectionController: null, selectionThreadId: null,
-    threadCache: createThreadSnapshotCache({ maxEntries: 20, maxTurns: 1000 }), cachedTurnIds: new Set(),
+    threadCache: createThreadSnapshotCache({ maxEntries: 20, maxTurns: 1000 }), cachedTurnIds: new Set(), lastThreadReadAt: null,
     lastStatusAt: 0, lastListAt: 0, sidebarOrder: { revision: 0, order: { projects: [], threads: {} } },
     orderLoaded: false, orderConfigured: false, orderSaving: false, orderDirty: false, sorting: false, dragging: null,
     receiptChecks: new Map(), receiptCheckAt: new Map(), draftRevisions: new Map(), threadAction: null, managing: false,
@@ -161,7 +177,11 @@ import { createAgentViewer } from "./agent-viewer.js";
   const uploads = createUploads({ document, window, storage: sessionStorage, fetchImpl: scopedFetch, getThread: id => ({ id, cwd: (state.thread?.id === id ? state.thread.cwd : "") || state.threads.find(item => item.id === id)?.cwd || "" }), canUpload: () => maySendSelected() && state.connected && state.canSend, onChange: updateControls });
   createArchivesPanel({ document, window, api: requestApi, onRestored: () => refreshTasks() });
   createRecoveryPanel({ document, api: requestApi });
-  createAccessPanel({ document, window, api: requestApi, fetchImpl: scopedFetch, deviceContext: deviceScope.context, onLoginRequired: () => { state.sessionExpired = true; clearFollowupDraft(); } });
+  createAccessPanel({ document, window, api: requestApi, fetchImpl: scopedFetch, deviceContext: deviceScope.context, onLoginRequired: () => {
+    state.sessionExpired = true;
+    clearFollowupDraft();
+    setConnection(false);
+  } });
 
   async function api(path, options = {}) {
     state.inFlight += 1;
@@ -259,23 +279,36 @@ import { createAgentViewer } from "./agent-viewer.js";
   }
 
   function renderDeviceIdentity(online = deviceScope.context?.device?.online === true) {
-    if (!ui.drawerDeviceRow) return;
     ui.drawerDeviceRow.hidden = !deviceScope.id;
+    ui.topDeviceName.hidden = !deviceScope.id;
+    ui.deviceBack.hidden = !deviceScope.id;
+    ui.topbar.classList.toggle("device-topbar", !!deviceScope.id);
     if (!deviceScope.id) return;
-    i18n.text(ui.drawerDeviceName, () => deviceScope.context.device.name);
+    i18n.text(ui.drawerDeviceName, currentDeviceName);
+    i18n.text(ui.topDeviceName, currentDeviceName);
+    i18n.attr(ui.topDeviceName, "title", currentDeviceName);
     i18n.text(ui.drawerDeviceState, () => online ? t("在线") : t("离线"));
     ui.drawerDeviceRow.dataset.state = online ? "online" : "offline";
   }
 
+  function currentDeviceName() {
+    return text(deviceScope.context?.device?.name).trim() || t(deviceScope.id ? "当前设备" : "这台电脑");
+  }
+
   function setConnection(connected, status = null, error = null) {
     if (status) state.statusSnapshot = status;
-    state.connectionError = connected ? null : error || status?.error || state.connectionError;
+    if (status || error || connected) state.connectionError = error || status?.error || null;
     const offline = deviceScope.id && deviceScope.context.device.online !== true;
     const snapshot = state.statusSnapshot;
-    connected = connected && !offline && snapshot?.connected !== false;
-    const fault = offline ? { code: "DEVICE_OFFLINE", message: t("设备连接中断") }
-      : snapshot?.connected === false ? snapshot.error || { code: "DESKTOP_UNAVAILABLE", message: t("等待桌面 Codex 连接") }
-        : state.connectionError;
+    connected = connected && !state.sessionExpired && !offline && snapshot?.connected !== false;
+    const reported = state.connectionError;
+    let fault = null;
+    if (!connected) {
+      if (state.sessionExpired) fault = { code: "LOGIN_REQUIRED" };
+      else if (reported?.code === "DEVICE_RECONNECTING" || reported?.code === "RELAY_TIMEOUT") fault = reported;
+      else if (offline) fault = { code: "DEVICE_OFFLINE", message: t("设备连接中断") };
+      else fault = reported || (snapshot?.connected === false ? { code: "DESKTOP_UNAVAILABLE", message: t("等待桌面 Codex 连接") } : { code: "BRIDGE_UNAVAILABLE" });
+    }
     state.connectionFault = fault;
     if (status) { populateModelControls("create"); if (modelUI.dialog.open) populateModelControls("send"); }
     state.connected = connected;
@@ -286,11 +319,39 @@ import { createAgentViewer } from "./agent-viewer.js";
       void loadProjects();
     }
     ui.connection.dataset.state = connected ? "connected" : "disconnected";
+    ui.connection.classList.toggle("device-offline", fault?.code === "DEVICE_OFFLINE");
     i18n.text(ui.connectionText, () => connected ? (deviceScope.id ? t("电脑已连接") : t("已连接")) : connectionLabel({ error: fault }));
     const limitations = Array.isArray(snapshot?.limitations) ? snapshot.limitations.filter((item) => typeof item === "string") : [];
     const issue = connectionIssue(fault);
-    i18n.attr(ui.connection, "title", () => snapshot ? [t`连接模式：${text(snapshot.mode, t("未知"))}`, issue?.message, ...limitations].filter(Boolean).join("\n") : t("暂时无法读取本机 Codex"));
+    i18n.attr(ui.connection, "title", () => snapshot ? [t`连接模式：${text(snapshot.mode, t("未知"))}`, issue?.message, ...limitations].filter(Boolean).join("\n") : t(issue?.label || "暂时无法读取本机 Codex"));
+    renderConnectionRecovery();
     updateControls();
+  }
+
+  function renderConnectionRecovery() {
+    if (!deviceScope.id || !ui.connectionRecovery.isConnected) return;
+    const fault = state.connectionFault;
+    const show = !state.connected && !!fault;
+    const cached = state.lastThreadReadAt != null;
+    const loginRequired = fault?.code === "LOGIN_REQUIRED";
+    ui.conversation.dataset.connectionView = show ? (cached ? "cached" : "empty") : "";
+    if (show && ui.notice.dataset.source === "connection") showNotice("");
+    if (!show && document.activeElement === ui.retryConnection) ui.refreshButton.focus({ preventScroll: true });
+    ui.connectionRecovery.hidden = !show;
+    if (!show) return;
+    ui.retryConnection.hidden = loginRequired;
+    ui.recoverySignIn.hidden = !loginRequired;
+    i18n.text(ui.connectionRecoveryTitle, () => cached ? t("缓存会话 · 只读") : t("此页暂无会话内容"));
+    i18n.text(ui.connectionRecoveryDetail, () => {
+      if (cached) {
+        const readTime = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(state.lastThreadReadAt);
+        return t("上次读取于 {time}。草稿仍可编辑。", { time: readTime });
+      }
+      if (loginRequired) return t("重新登录后即可查看设备上的会话。");
+      if (fault.code === "DEVICE_OFFLINE") return t("请确认这台电脑已开机且连接器正在运行，然后重新连接。");
+      if (fault.code === "DESKTOP_UNAVAILABLE") return t("请在这台电脑上打开 Codex，然后重新连接。");
+      return t("连接恢复后即可读取会话。");
+    });
   }
 
   function handleThreadReadError(error) {
@@ -310,6 +371,9 @@ import { createAgentViewer } from "./agent-viewer.js";
   function connectionIssue(error) {
     if (!error) return null;
     const code = text(error.code, "").toUpperCase();
+    if (["LOGIN_REQUIRED", "UNAUTHORIZED", "SESSION_REVOKED"].includes(code)) {
+      return { label: t("需要登录"), notice: t("登录已过期，草稿已保留。"), message: text(error.message) };
+    }
     if (code === "DEVICE_OFFLINE") {
       return { label: t("设备离线"), notice: t("设备连接中断。页面会保留最近内容和草稿，并继续重试。"), message: text(error.message) };
     }
@@ -366,7 +430,8 @@ import { createAgentViewer } from "./agent-viewer.js";
     i18n.attr(ui.send, "title", () => attachmentStatus.blocked ? t("附件尚未就绪") : t(sendLabel));
     ui.send.setAttribute("aria-busy", String(state.sending));
     ui.stop.setAttribute("aria-busy", String(state.stopping));
-    if (unknownPending) i18n.text(ui.composerHint, () => t("正在核对送达状态；不会自动重发"));
+    ui.mobileContextToggle.disabled = !state.selectedId;
+    if (unknownPending) i18n.text(ui.composerHint, () => t("请确认电脑是否收到"));
     else if (state.selectionController) i18n.text(ui.composerHint, () => t("正在读取所选会话，草稿已保留"));
     else if (!state.selectedId) i18n.text(ui.composerHint, () => t("选择任务后查看发送权限"));
     else if (!state.connected) i18n.text(ui.composerHint, () => t("连接中断，草稿会保留"));
@@ -576,9 +641,17 @@ import { createAgentViewer } from "./agent-viewer.js";
     ui.createSubmit.hidden = !!attempt;
     if (attempt) {
       ui.createRecoveryState.hidden = false;
-      i18n.text(ui.createRecoveryState, () => t(state.createRecoveryError) || (attempt.state === "not_found"
-        ? t("未找到原请求记录。可手动沿用原请求编号和内容重试；请先核对会话列表。")
-        : attempt.state === "sending" ? t("正在提交创建请求…") : t("创建结果尚未确认。页面只会核对回执，不会自动重发。")));
+      i18n.text(ui.createRecoveryState, () => {
+        if (attempt.state === "sending") return t("正在提交创建请求…");
+        const result = t(state.createRecoveryError) || (attempt.state === "not_found"
+          ? t("未找到原请求的回执。确认未创建后，可重试原请求。")
+          : t("创建结果尚未确认。"));
+        const lookup = attempt.payload?.title || messageExcerpt(attempt.payload?.prompt);
+        const direction = lookup
+          ? t("请在 {device} 的 Codex 会话列表中查找「{conversation}」。", { device: currentDeviceName(), conversation: lookup })
+          : t("请在 {device} 的 Codex 会话列表中查看最近创建的会话。", { device: currentDeviceName() });
+        return `${result} ${direction}`;
+      });
     } else if (receipt) {
       ui.createRecoveryState.hidden = false;
       i18n.text(ui.createRecoveryState, () => t("会话已创建。首条消息已随创建请求发送。"));
@@ -728,7 +801,7 @@ import { createAgentViewer } from "./agent-viewer.js";
         try { sessionStorage.setItem(NEW_THREAD_PENDING_KEY, JSON.stringify(attempt)); } catch { /* Preserve the in-memory retry only. */ }
       } else {
         attempt.state = "unknown";
-        state.createRecoveryError = t("服务端仍无法确认创建结果。可以继续核对状态。");
+        state.createRecoveryError = t("仍无法确认创建结果。可以再次查询回执。");
       }
     } catch (error) {
       state.createRecoveryError = t`无法核对创建回执：${t(error.message)}。不会自动重发。`;
@@ -740,8 +813,14 @@ import { createAgentViewer } from "./agent-viewer.js";
   }
 
   function showNotice(message, kind = "info", timeout = 0, source = null) {
+    if (source === "connection" && deviceScope.id && state.connectionFault && !state.connected) return;
     clearTimeout(state.noticeTimer);
-    if (!message) { ui.notice.hidden = true; i18n.text(ui.notice, () => ""); return; }
+    if (!message) {
+      ui.notice.hidden = true;
+      delete ui.notice.dataset.source;
+      i18n.text(ui.notice, () => "");
+      return;
+    }
     ui.notice.hidden = false;
     ui.notice.dataset.kind = kind;
     if (source) ui.notice.dataset.source = source;
@@ -1363,30 +1442,47 @@ import { createAgentViewer } from "./agent-viewer.js";
     else showNotice("");
   }
 
+  function messageExcerpt(value) {
+    const characters = Array.from(text(value).trim().replace(/\s+/g, " "));
+    return characters.length > 48 ? `${characters.slice(0, 48).join("")}…` : characters.join("");
+  }
+
   function showUnknownNotice(id) {
     if (!ui.notice.hidden && ui.notice.dataset.taskId === id && ui.notice.querySelector(".notice-action")) return;
     clearTimeout(state.noticeTimer);
     ui.notice.hidden = false;
     ui.notice.dataset.kind = "error";
     ui.notice.dataset.taskId = id;
+    delete ui.notice.dataset.source;
     ui.notice.replaceChildren();
-    const message = document.createElement("span");
-    i18n.text(message, () => t("上一条消息的送达状态尚未确认。页面会查询接收回执，不会自动重发；仍无法确认时，请在桌面检查。"));
+    const heading = document.createElement("strong");
+    i18n.text(heading, () => t("请确认电脑是否收到"));
+    const message = document.createElement("p");
+    const pending = readPendingMessages(id).findLast(item => item.state === "unknown");
+    const excerpt = messageExcerpt(pending?.draftPrompt || pending?.prompt);
+    i18n.text(message, () => {
+      const conversation = state.thread?.id === id ? state.thread.title : state.threads.find(item => item.id === id)?.title;
+      const location = { device: currentDeviceName(), conversation: conversation || id, excerpt };
+      const direction = excerpt
+        ? t("请在 {device} 的 Codex 中打开「{conversation}」，查看是否出现这条消息：「{excerpt}」。", location)
+        : t("请在 {device} 的 Codex 中打开「{conversation}」，查看最近的用户消息。", location);
+      return `${t("送达状态尚未确认。")} ${direction}`;
+    });
     const recheck = document.createElement("button");
     recheck.type = "button";
     recheck.className = "notice-action";
-    i18n.text(recheck, () => t("重新核对回执"));
+    i18n.text(recheck, () => t("查询接收回执"));
     recheck.addEventListener("click", async () => {
       recheck.disabled = true;
       i18n.text(recheck, () => t("正在核对…"));
       await recoverDeliveryReceipts(id, true);
       recheck.disabled = false;
-      i18n.text(recheck, () => t("重新核对回执"));
+      i18n.text(recheck, () => t("查询接收回执"));
     });
     const confirm = document.createElement("button");
     confirm.type = "button";
     confirm.className = "notice-action";
-    i18n.text(confirm, () => t("我已人工检查，解除发送锁"));
+    i18n.text(confirm, () => t("已在电脑上核对，解锁发送"));
     confirm.addEventListener("click", () => {
       clearUnknown(id);
       const remaining = readPendingMessages(id).filter(item => item.state !== "unknown");
@@ -1395,15 +1491,56 @@ import { createAgentViewer } from "./agent-viewer.js";
       showNotice(t("发送锁已解除。请根据桌面中的检查结果自行决定后续操作。"), "info", 7000);
       updateControls();
     }, { once: true });
-    ui.notice.append(message, recheck, confirm);
+    ui.notice.append(heading, message, recheck, confirm);
   }
 
-  function setDrawer(open) {
-    const isOpen = open && window.matchMedia("(max-width: 759px)").matches;
+  function setDrawer(open, moveFocus = true) {
+    if (!ui.drawer.isConnected) return;
+    const wasOpen = ui.drawer.classList.contains("is-open");
+    const mobile = narrowLayout.matches;
+    const isOpen = open && mobile;
+    const focusInDrawer = ui.drawer.contains(document.activeElement) || document.activeElement === document.body;
+    const contextOpen = mobile && !ui.threadContext.hidden;
+    if (!isOpen && !contextOpen) ui.topbar.inert = ui.conversation.inert = false;
     ui.drawer.classList.toggle("is-open", isOpen);
-    ui.drawer.setAttribute("aria-hidden", String(!isOpen && window.matchMedia("(max-width: 759px)").matches));
+    ui.drawer.dataset.drawerClosed = String(mobile && !isOpen);
+    if (moveFocus && wasOpen && !isOpen && mobile && focusInDrawer && !contextOpen && !document.querySelector("dialog[open]")) {
+      ui.menuButton.focus({ preventScroll: true });
+    }
+    ui.drawer.inert = (mobile && !isOpen) || contextOpen;
+    if (mobile && !isOpen) ui.drawer.setAttribute("aria-hidden", "true"); else ui.drawer.removeAttribute("aria-hidden");
+    if (isOpen) {
+      ui.drawer.setAttribute("role", "dialog");
+      ui.drawer.setAttribute("aria-modal", "true");
+    } else {
+      ui.drawer.removeAttribute("role");
+      ui.drawer.removeAttribute("aria-modal");
+    }
     ui.menuButton.setAttribute("aria-expanded", String(isOpen));
     ui.scrim.hidden = !isOpen;
+    if (moveFocus && isOpen && !wasOpen) ui.closeDrawer.focus({ preventScroll: true });
+    if (isOpen || contextOpen) ui.topbar.inert = ui.conversation.inert = true;
+  }
+
+  function handleDrawerKey(event) {
+    if (!ui.drawer.classList.contains("is-open") || event.defaultPrevented || event.isComposing ||
+      document.querySelector("dialog[open]") || !ui.threadContext.hidden) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setDrawer(false);
+    } else if (event.key === "Tab") {
+      const targets = [...ui.drawer.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), summary")]
+        .filter(item => {
+          if (item.closest("[hidden]")) return false;
+          const closed = item.closest("details:not([open])");
+          return !closed || item === closed.querySelector(":scope > summary");
+        });
+      const first = targets[0], last = targets.at(-1), active = document.activeElement;
+      if (!ui.drawer.contains(active) || (event.shiftKey ? active === first : active === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
   }
 
   function statusDotKind(status) {
@@ -1674,6 +1811,7 @@ import { createAgentViewer } from "./agent-viewer.js";
           state.readController?.abort();
           state.switching += 1;
           state.selectedId = null;
+          state.lastThreadReadAt = null;
           contextPanel.setThread(null);
           state.thread = null;
           state.turns.clear();
@@ -1896,6 +2034,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     if (!thread) {
       filesPanel.setThread(null);
       i18n.text(ui.title, () => t("选择一个会话"));
+      ui.title.removeAttribute("title");
       i18n.text(ui.subtitle, () => t("本机 Codex"));
       ui.status.hidden = true;
       ui.details.hidden = true;
@@ -1911,6 +2050,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     };
     const { label: projectName } = projectGroup(combined);
     i18n.text(ui.title, () => text(thread.title, t("未命名会话")));
+    i18n.attr(ui.title, "title", () => text(thread.title, t("未命名会话")));
     i18n.text(ui.subtitle, () => projectGroup(combined).key === "unassigned" ? t("其他会话") : projectName);
     const status = normalizeStatus(thread.status);
     ui.status.hidden = false;
@@ -2107,14 +2247,14 @@ import { createAgentViewer } from "./agent-viewer.js";
   }
 
   function saveThreadSnapshot(id = state.selectedId) {
-    if (!id || id !== state.selectedId) return;
+    if (!id || id !== state.selectedId || state.lastThreadReadAt == null) return;
     state.threadCache.save(id, {
       thread: state.thread,
       turns: [...state.turns.values()],
       cursor: state.cursor,
       hasMore: state.hasMore,
       scrollTop: ui.transcript.scrollTop,
-      readAt: Date.now(),
+      readAt: state.lastThreadReadAt,
       canSend: state.canSend,
       sendMode: state.sendMode,
       sendDisabledReason: state.sendDisabledReason,
@@ -2125,6 +2265,7 @@ import { createAgentViewer } from "./agent-viewer.js";
 
   function restoreThreadSnapshot(id) {
     const cached = state.threadCache.restore(id);
+    state.lastThreadReadAt = cached?.readAt ?? null;
     if (!cached) {
       state.turns.clear();
       state.pendingMessages = readPendingMessages(id);
@@ -2181,6 +2322,7 @@ import { createAgentViewer } from "./agent-viewer.js";
       if (delegatedThread(data.thread)) {
         rememberAgents([data.thread]);
         state.selectedId = null;
+        state.lastThreadReadAt = null;
         state.thread = null;
         const primaryId = preferredThreadId(state.statusSnapshot) || state.threads[0]?.id;
         if (primaryId) await selectThread(primaryId);
@@ -2231,6 +2373,7 @@ import { createAgentViewer } from "./agent-viewer.js";
         state.historyError = false;
         updatePaging(data.page || {});
       }
+      state.lastThreadReadAt = Date.now();
       setConnection(true);
       renderThreadHeader();
       if (contentChanged || state.pendingMessages.length || priorPendingCount !== state.pendingMessages.length) renderTranscript(scroll, mode === "latest" && !scroll && contentChanged);
@@ -2257,7 +2400,8 @@ import { createAgentViewer } from "./agent-viewer.js";
       }
       handleThreadReadError(error);
       updateControls();
-      setThreadLoading(t("无法更新会话。最近读取的内容已保留。"), true);
+      const shownInRecovery = deviceScope.id && !state.connected && state.connectionFault;
+      setThreadLoading(shownInRecovery ? "" : state.lastThreadReadAt == null ? t("无法读取会话。") : t("无法更新会话。最近读取的内容已保留。"), !shownInRecovery);
       if (isUnknown(id)) showUnknownNotice(id);
       else showNotice(t`暂时无法更新对话快照：${t(error.message)}。已有内容和草稿仍保留。`, "error", 0, "connection");
     }
@@ -2373,6 +2517,11 @@ import { createAgentViewer } from "./agent-viewer.js";
     if (cached) ui.transcript.scrollTop = cached.scrollTop || 0;
     updateControls();
     setDrawer(false);
+    renderConnectionRecovery();
+    if (cached && deviceScope.id && !state.connected) {
+      setThreadLoading("");
+      return;
+    }
     await loadThread({ id, mode: "latest", token: state.switching, scroll: !cached, prefetchedData });
   }
 
@@ -2581,10 +2730,12 @@ import { createAgentViewer } from "./agent-viewer.js";
     }
   }
 
-  function setFontSize(next) {
+  function setFontSize(next, persist = false) {
     const minimum = Number(ui.fontRange.min);
     const maximum = Number(ui.fontRange.max);
-    const size = Number.isFinite(Number(next)) ? Math.max(minimum, Math.min(maximum, Math.round(Number(next)))) : 20;
+    const defaultSize = narrowLayout.matches ? 18 : 20;
+    fontSizePreference = Number.isFinite(next) ? Math.max(minimum, Math.min(maximum, Math.round(next))) : null;
+    const size = fontSizePreference ?? defaultSize;
     const scroller = ui.transcript;
     const top = scroller.getBoundingClientRect().top;
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
@@ -2597,13 +2748,20 @@ import { createAgentViewer } from "./agent-viewer.js";
     ui.fontDecrease.disabled = size === minimum;
     ui.fontIncrease.disabled = size === maximum;
     i18n.attr(ui.fontControl, "aria-label", () => t`调整字体大小，当前 ${size} 像素`);
+    i18n.text(ui.fontReset, () => t("恢复默认 · {size} px", { size: defaultSize }));
     autosizeInput();
     // Keep the same visible message when changing size, or follow the end if already there.
     scroller.scrollTo({ top: atBottom ? scroller.scrollHeight : scroller.scrollTop + (anchor ? anchor.getBoundingClientRect().top - top - offset : 0), behavior: "instant" });
-    try { localStorage.setItem("codex-mobile-font-size", String(size)); } catch { /* Font size still works for this page. */ }
+    if (persist) {
+      try {
+        if (fontSizePreference === null) localStorage.removeItem(FONT_SIZE_KEY);
+        else localStorage.setItem(FONT_SIZE_KEY, String(fontSizePreference));
+      } catch { /* Font size still works for this page. */ }
+    }
   }
 
   function init() {
+    if (!("inert" in window.HTMLElement.prototype)) ui.drawer.classList.add("drawer-visibility-fallback");
     ui.transcript.addEventListener("click", event => {
       const button = event.target.closest?.("button.markdown-followup[data-codex-followup]");
       if (button && ui.transcript.contains(button) && !button.disabled) openFollowupDraft(button);
@@ -2639,11 +2797,12 @@ import { createAgentViewer } from "./agent-viewer.js";
       if (ui.details.dataset.threadId === state.selectedId) state.taskDetailsOpen.set(state.selectedId, ui.details.open);
     });
     restoreCreateState();
-    const stored = Number(localValue("codex-mobile-font-size"));
-    setFontSize(Number.isFinite(stored) && stored >= Number(ui.fontRange.min) && stored <= Number(ui.fontRange.max) ? stored : 20);
+    const stored = Number(localValue(FONT_SIZE_KEY));
+    setFontSize(stored >= Number(ui.fontRange.min) && stored <= Number(ui.fontRange.max) ? stored : null);
     ui.menuButton.addEventListener("click", () => setDrawer(true));
     ui.closeDrawer.addEventListener("click", () => setDrawer(false));
     ui.scrim.addEventListener("click", () => setDrawer(false));
+    document.addEventListener("keydown", handleDrawerKey);
     ui.drawerMoreButton.addEventListener("click", () => { if (!ui.drawerMore.open) ui.drawerMore.showModal(); });
     ui.drawerMoreClose.addEventListener("click", () => ui.drawerMore.close());
     ui.drawerMore.addEventListener("click", event => { if (event.target === ui.drawerMore) ui.drawerMore.close(); });
@@ -2652,13 +2811,14 @@ import { createAgentViewer } from "./agent-viewer.js";
     window.addEventListener("online", wakeSync);
     window.addEventListener("bridge-device-state-changed", event => {
       if (deviceScope.id && typeof event.detail?.online === "boolean") deviceScope.context.device.online = event.detail.online;
-      if (event.detail?.online === false) setConnection(false);
-      if (typeof event.detail?.online === "boolean") renderDeviceIdentity(event.detail.online);
+      if (event.detail?.online === false) setConnection(false, null, { code: "DEVICE_OFFLINE" });
+      else if (event.detail?.online === true) renderDeviceIdentity(true);
       wakeSync();
     });
     window.addEventListener("focus", wakeSync);
     ui.refreshControl.addEventListener("click", () => { if (state.selectedId) void refreshExecution(state.selectedId); });
     ui.refreshTasks.addEventListener("click", () => { void refreshTasks({ preserveOnError: false }); });
+    ui.retryConnection.addEventListener("click", wakeSync);
     ui.sortToggle.addEventListener("click", () => {
       if (ui.taskSearch.value.trim()) return;
       state.sorting = !state.sorting;
@@ -2696,10 +2856,22 @@ import { createAgentViewer } from "./agent-viewer.js";
     ui.enterCreatedThread.addEventListener("click", () => { void enterCreatedThread(); });
     ui.input.addEventListener("input", autosizeInput);
     ui.fontControl.addEventListener("click", () => ui.fontDialog.showModal());
-    ui.fontDecrease.addEventListener("click", () => setFontSize(Number(ui.fontRange.value) - 1));
-    ui.fontIncrease.addEventListener("click", () => setFontSize(Number(ui.fontRange.value) + 1));
-    ui.fontRange.addEventListener("input", () => setFontSize(Number(ui.fontRange.value)));
-    $("fontReset").addEventListener("click", () => setFontSize(20));
+    ui.threadMoreButton.addEventListener("click", () => ui.threadMore.showModal());
+    ui.threadMoreClose.addEventListener("click", () => ui.threadMore.close());
+    ui.threadMore.addEventListener("click", event => { if (event.target === ui.threadMore) ui.threadMore.close(); });
+    ui.mobileFontControl.addEventListener("click", () => {
+      ui.threadMore.close();
+      ui.threadMoreButton.focus();
+      ui.fontDialog.showModal();
+    });
+    ui.mobileContextToggle.addEventListener("click", () => {
+      ui.threadMore.close();
+      contextPanel.open(ui.threadMoreButton);
+    });
+    ui.fontDecrease.addEventListener("click", () => setFontSize(Number(ui.fontRange.value) - 1, true));
+    ui.fontIncrease.addEventListener("click", () => setFontSize(Number(ui.fontRange.value) + 1, true));
+    ui.fontRange.addEventListener("input", () => setFontSize(Number(ui.fontRange.value), true));
+    ui.fontReset.addEventListener("click", () => setFontSize(null, true));
     $("fontClose").addEventListener("click", () => ui.fontDialog.close());
     $("fontDone").addEventListener("click", () => ui.fontDialog.close());
     setDrawer(false);
@@ -2708,7 +2880,13 @@ import { createAgentViewer } from "./agent-viewer.js";
     ui.createPrompt.value = state.createDraft.prompt;
     renderCreateRecoveryState();
     updateCreateControls();
-    window.addEventListener("resize", () => { if (window.matchMedia("(min-width: 760px)").matches) setDrawer(false); });
+    narrowLayout.addEventListener?.("change", () => {
+      if (!narrowLayout.matches && ui.threadMore.open) ui.threadMore.close();
+      setDrawer(false, false);
+      setFontSize(fontSizePreference);
+    });
+    renderDeviceIdentity();
+    if (deviceScope.id && deviceScope.context.device.online !== true) setConnection(false);
     void (async () => {
       try {
         const status = await api("/api/status");

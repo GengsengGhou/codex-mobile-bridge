@@ -1,33 +1,40 @@
 # Codex Mobile Bridge
 
-用手机浏览器查看并继续电脑上的 Codex 会话，任务仍由运行 Codex 的 Windows 电脑执行。
+用手机浏览器查看和继续电脑上的 Codex 会话。出门时也能发送消息、查看运行进度、处理审批和下载结果。任务由运行 Codex 的 Windows 电脑执行。
 
-## 功能
+[下载 Windows 安装器](https://github.com/GengsengGhou/codex-mobile-bridge/releases/latest/download/CodexMobileConnector-Setup.exe) · [发行说明](https://github.com/GengsengGhou/codex-mobile-bridge/releases/latest) · [服务器部署指南](docs/native-vps-deployment.md)
 
-- 浏览项目、会话、历史消息和运行状态，并搜索、置顶或整理会话。
-- 新建或继续会话、发送消息、处理支持的问题与审批，并停止当前运行。
-- 为下一轮选择模型、推理强度和权限；运行中补充消息沿用当前设置。
-- 在会话工作区内浏览、预览和下载文件，也可上传附件。
-- 可选电脑协作：经目标电脑明确授权后，从另一台配对电脑派发任务。
-- 支持 Markdown、公式、Mermaid 图表及中英文界面。
+## 第一次使用
 
-## 下载
+准备一台运行 Codex 桌面的 Windows x64 电脑，并向服务器管理员获取网页地址。首次使用还需要管理员提供的邀请链接或邀请码。
 
-正式发布资产为 Windows x64 图形安装器 `CodexMobileConnector-Setup.exe`、Hub 部署包 `codex-device-hub.tar.gz` 和 `SHA256SUMS`；清单校验两个安装产物。该版本不发布 Windows ZIP；v2.0.0 ZIP 是历史资产。普通用户推荐从[最新发行页面](https://github.com/GengsengGhou/codex-mobile-bridge/releases/latest)下载图形安装器，它内置 Node.js 和连接依赖；Windows 需要 WebView2 Runtime，缺少时按提示安装。VPS 管理员从同一发行版下载 Hub 包与校验清单。
+1. 下载并运行 Windows 安装器，然后打开 **Codex Mobile Bridge**。
+2. 填写管理员提供的 HTTPS 地址，点击 **打开网页登录**。已有账号可以直接登录。新用户使用邀请注册。
+3. 在网页的 **我的设备** 中给电脑起一个容易辨认的名字，例如「办公室电脑」。点击 **生成配对码**，再点击 **复制配对信息**。
+4. 回到 Windows 连接器，点击 **粘贴配对信息** 和 **配对并连接**。打开 Codex 桌面，等连接器显示 **已连接**。
+5. 在手机浏览器打开同一网址，用同一个账号登录。找到在线的电脑，点击 **打开在线会话**。
 
-安装前从同一 Release 下载 `SHA256SUMS` 并核对文件哈希。安装包未签名，Windows 可能显示发布者或信誉提示。
+远程使用时，请保持电脑开机、联网、登录 Windows，并让 Codex 和连接器运行。关闭连接器窗口后，连接器会留在系统托盘。校验下载文件和恢复离线连接的步骤见 [快速开始](docs/quick-start.md)。
 
-## 开始使用
+## 手机上能做什么
 
-1. 使用管理员提供的 HTTPS 地址和一次性邀请注册账号，或先按[部署指南](docs/native-vps-deployment.md)自行准备 Hub。
-2. 在运行 Codex 的 Windows x64 电脑上安装并打开连接器，输入 HTTPS 地址，在浏览器登录。
-3. 登录后在 Hub 生成一次性电脑配对码，回到连接器输入设备名称和配对码。
-4. 保持电脑和连接器运行；手机浏览器打开同一 HTTPS 地址，登录后选择电脑和会话。
+- 浏览项目和历史会话，搜索、置顶和整理常用会话。
+- 新建或继续会话、发消息、处理支持的审批，也可以停止运行。发送新一轮消息时，可选用桌面提供的模型、推理强度和权限。
+- 浏览、预览和下载会话工作区的文件，或上传附件。消息支持 Markdown、公式和 Mermaid 图表。
 
-## 使用条件与权限
+## 两台电脑之间派任务
 
-电脑必须开机、联网并已登录 Windows，Codex 桌面和连接器都要运行。Hub 会中转请求和内容，因此只使用可信服务；本项目不提供端到端加密。这是非官方工具，Codex 桌面更新后可能需要适配。电脑协作需目标端明确授权来源设备和项目，任务使用目标电脑的本地 Codex 权限，不会自动批准操作或提供任意文件访问。模型提供方和 API 密钥保留在各自电脑。
+在两台 Windows 电脑上安装连接器，用同一个服务器和账号分别配对。在接收任务的电脑上，打开 **设置 → 电脑协作 → 允许其他电脑向本机派任务**，选择来源电脑和允许访问的项目，再保存。然后在来源电脑开启 **从这台电脑派任务** 并保存，完全退出并重新打开 Codex。
 
-配对、修复和排错见[快速开始](docs/quick-start.md)与[Windows 安装说明](docs/windows-installer.md)；从 v2.0.1 升级仅需在原目录运行新版安装器，现有 Hub 可继续使用；更早版本的时钟兼容升级见[2.0.1 升级指南](docs/upgrading-2.0.1.md)；VPS 管理员见[部署指南](docs/native-vps-deployment.md)；其他文档和开发验证见[文档索引](docs/README.md)。
+任务使用目标电脑自己的 Codex 设置和审批权限。双向协作需要在两台电脑上分别设置发送和接收权限。具体步骤见 [电脑协作指南](docs/computer-collaboration.md)。
 
-Windows EXE 图形版（v2.0.1 起）支持在可信的 v2.0.1 Hub 提供服务器时间时，兼容错误的 Windows 系统日期；Hub 时间必须准确。旧版 Hub 在客户端系统时间正确时仍可连接。时钟兼容依赖 EXE 内的 `CertificateVerifier.exe`；v2.0.0 历史 ZIP 不含此 helper，但系统时间正确时仍可使用。兼容范围是连接器与 Hub 的 HTTPS、WSS 和 MCP 通信，不改变 Windows 系统时间，也不保证 Codex 登录或模型提供方的直接请求在错误系统时间下可用。
+## 更新
+
+在 Windows 连接器的 **设置 → 应用更新** 中点击 **检查更新**。发现新版后，可点击 **下载并升级**，也可以下载新版安装器，在原安装目录运行。原配对和电脑协作授权会随升级保留。使用电脑协作时，升级后请完全退出并重新打开 Codex。
+
+设备列表和手机会话由 Hub 提供。管理员更新 Hub 后，用户即可在原来的网址使用新版网页。自行部署时，请从发行页面下载部署包和校验清单，按指南备份数据和更新。[服务器部署与升级](docs/native-vps-deployment.md#数据库备份与升级)
+
+## 使用帮助
+
+- 更新或连接遇到问题，请查看 [Windows 安装与排错](docs/windows-installer.md)。
+- Codex Mobile Bridge 由独立项目维护，Hub 会转发会话、指令和文件。请使用你信任的服务器。[使用条件与权限](docs/vps-device-hub.md)

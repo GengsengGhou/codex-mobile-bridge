@@ -6,7 +6,7 @@ export function createAccessPanel({ document, window, api, fetchImpl = fetch, de
   const message = document.createElement("span"); i18n.text(message, () => t("登录已过期，草稿已保留。"));
   const signIn = document.createElement("a"); signIn.href = deviceContext ? "/" : "/login"; i18n.text(signIn, () => t("重新登录")); notice.append(message, signIn); document.body.prepend(notice);
   let expired = false;
-  const requireLogin = () => { expired = true; notice.hidden = false; const tag = document.querySelector(".environment-tag"); if (tag) i18n.text(tag, () => t("手机访问")); onLoginRequired(); };
+  const requireLogin = () => { expired = true; notice.hidden = !!deviceContext; const tag = document.querySelector(".environment-tag"); if (tag) i18n.text(tag, () => t("手机访问")); onLoginRequired(); };
   window.addEventListener("bridge-login-required", requireLogin);
   // Block new submissions while preserving editable inputs and existing draft storage.
   document.addEventListener("submit", event => { if (expired && event.target.id !== "loginForm") { event.preventDefault(); event.stopImmediatePropagation(); } }, true);

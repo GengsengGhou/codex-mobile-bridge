@@ -66,7 +66,11 @@ export function createThreadContextPanel({ document, window, api, storage, onVie
     ui.scrim.hidden = !opened || !mobile;
     ui.panel.setAttribute("role", mobile ? "dialog" : "complementary");
     if (mobile && opened) ui.panel.setAttribute("aria-modal", "true"); else ui.panel.removeAttribute("aria-modal");
-    for (const selector of [".conversation", ".task-drawer", ".topbar"]) document.querySelector(selector).inert = opened && mobile;
+    const drawer = document.querySelector(".task-drawer");
+    drawer.inert = opened && mobile || drawer.dataset.drawerClosed === "true";
+    for (const selector of [".conversation", ".topbar"]) {
+      document.querySelector(selector).inert = opened && mobile || drawer.classList.contains("is-open");
+    }
     ui.refresh.disabled = !connected || loading;
     i18n.text(ui.state, () => !connected ? t("连接中断；上下文暂不可用。") : loading ? t("正在读取上下文…") : failure || (!context?.available && context ? string(context.reason) || t("当前桌面无法提供上下文。") : ""));
     ui.content.dataset.stale = String(!connected || !!failure);
@@ -151,9 +155,19 @@ export function createThreadContextPanel({ document, window, api, storage, onVie
       context = null;
     } finally { if (token === generation && id === threadId) { loading = false; render(); } }
   }
-  function setOpen(value) {
+  let opener, openedOnMobile;
+  function setOpen(value, trigger = ui.toggle) {
     opened = !!value && !!threadId; render();
-    if (opened) { ui.close.focus(); void refresh(); } else ui.toggle.focus();
+    const mobile = !window.matchMedia("(min-width: 760px)").matches;
+    if (opened) {
+      opener = trigger;
+      openedOnMobile = mobile;
+      ui.close.focus();
+      void refresh();
+    } else {
+      const visibleOpener = mobile === openedOnMobile ? opener : mobile ? document.getElementById("threadMoreButton") : ui.toggle;
+      visibleOpener?.focus();
+    }
   }
   ui.toggle.addEventListener("click", () => setOpen(!opened));
   ui.close.addEventListener("click", () => setOpen(false));
@@ -186,6 +200,7 @@ export function createThreadContextPanel({ document, window, api, storage, onVie
   render();
   i18n.subscribe(() => { const scroll = ui.content.scrollTop; render(); ui.content.scrollTop = scroll; });
   return {
+    open: trigger => setOpen(true, trigger),
     setThread(id) { if (id === threadId) return; controller?.abort(); generation += 1; threadId = id; if (!id) opened = false; cwd = ""; context = null; loading = false; failure = ""; render(); if (opened) void refresh(); },
     setState(value) { status = value.status; connected = !!value.connected; sending = !!value.sending; sendMode = value.sendMode || "message"; const newCwd = value.thread?.id === threadId ? string(value.thread.cwd) : ""; const changedCwd = newCwd !== cwd; cwd = newCwd; renderPermissions(); if (opened && (!connected || changedCwd)) render(); },
     refresh,

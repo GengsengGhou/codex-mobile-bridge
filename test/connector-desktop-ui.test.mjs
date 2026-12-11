@@ -180,6 +180,8 @@ test('validated full JSON import fills visible fields without automatic enrollme
   const ui=mount(t);await tick();ui.$('pasteInformation').click();const request=ui.calls.at(-1);
   assert.equal(request.action,'paste-information');ui.answer(request,{origin:'https://import.example',name:'Imported PC',code:'j'.repeat(43)});await tick();
   assert.equal(ui.$('server').value,'https://import.example');assert.equal(ui.$('deviceName').value,'Imported PC');assert.equal(ui.$('pairingCode').value,'j'.repeat(43));assert.equal(ui.calls.some(call=>call.action==='pair'),false);
+  assert.equal(ui.$('pairProgress').textContent,'已填入配对信息。');
+  assert.equal(ui.$('pairButton').ownerDocument.activeElement,ui.$('pairButton'));
 });
 
 test('full information cannot replace an explicitly selected or opened Hub in either language',async t=>{

@@ -63,29 +63,35 @@
     $('controlEnabled').disabled = busy || !paired || !canGrant && !(state.controlEnabled || collaborationDraft.controlEnabled);
     $('receiveEnabled').disabled = busy || !paired || !canGrant && !(state.receiveEnabled || collaborationDraft.receiveEnabled);
     $('saveCollaboration').disabled = busy || !canSave;
+    $('refreshCollaboration').disabled = busy;
     $('collaborationDevices').closest('.collaboration-group').hidden = !collaborationDraft.receiveEnabled;
     $('collaborationProjects').closest('.collaboration-group').hidden = !collaborationDraft.receiveEnabled;
-    $('collaborationSummary').textContent = !state ? t('正在读取电脑协作设置…')
+    const registration = state?.registration;
+    const registered = paired && state.controlEnabled === true && ['registered', 'ready'].includes(registration?.status);
+    const registrationStatus = $('collaborationRegistration');
+    registrationStatus.hidden = !registered;
+    registrationStatus.textContent = registered ? t('MCP 已注册 · Codex 工具连接尚未验证') : '';
+    $('collaborationSummary').textContent = collaborationError ? diagnostic(collaborationError)
+      : !state ? t('正在读取电脑协作设置…')
       : state.paired !== true ? t('需要先配对这台电脑，才能设置电脑协作。')
-      : collaborationError ? diagnostic(collaborationError)
       : state.registration?.status === 'recovering' ? t('已配对；协作注册正在恢复，请稍后刷新。')
       : state.registration?.status === 'error' ? diagnostic(state.registration?.message || state.error) || t('电脑协作当前不可用，请检查配对状态后重试。')
       : state.featureAvailable === false ? diagnostic(state.error) || t('电脑协作当前不可用，请检查配对状态后重试。')
       : state.error ? diagnostic(state.error)
-      : state.registration?.status === 'registered' || state.registration?.status === 'ready' ? t(state.registration?.restartCodexRequired ? '协作连接已修复。请完全退出并重新打开 Codex，配对和授权已保留。' : '电脑协作配置已注册。Codex 工具连接状态尚未验证；若显示 Transport closed，请复制诊断信息。')
-      : diagnostic(state.registration?.message) || '';
+      : registered && registration.restartCodexRequired ? t('协作连接已修复。请完全退出并重新打开 Codex，配对和授权已保留。')
+      : registered ? t('如果 Codex 显示 Transport closed，请在下方诊断区复制诊断信息。')
+      : ['registered', 'ready'].includes(registration?.status) ? '' : diagnostic(registration?.message);
+    $('collaborationSummary').dataset.kind = collaborationError ? 'error' : '';
     const drawOptions = (container, items, key, selected, emptyText) => {
+      const focusedSelection = container.contains(document.activeElement) ? document.activeElement.dataset.selection : undefined;
       container.replaceChildren();
-      if (!Array.isArray(items) || items.length === 0) {
-        const empty = document.createElement('div'); empty.className = 'collaboration-empty'; empty.textContent = t(emptyText); container.append(empty); return;
-      }
-      for (const item of items) {
+      for (const item of Array.isArray(items) ? items : []) {
         if (!item || typeof item.id !== 'string' || !item.id) continue;
         if (key === 'allowedDeviceIds' && status?.deviceId && item.id === status.deviceId) continue;
         const selection = key === 'allowedProjectRoots' ? item.cwd : item.id;
         if (typeof selection !== 'string' || !selection) continue;
         const label = document.createElement('label'); label.className = 'collaboration-option';
-        const input = document.createElement('input'); input.type = 'checkbox'; input.value = item.id;
+        const input = document.createElement('input'); input.type = 'checkbox'; input.value = item.id; input.dataset.selection = selection;
         input.checked = selected.includes(selection); input.disabled = busy || !canGrant;
         input.addEventListener('change', () => {
           const current = new Set(collaborationDraft[key]);
@@ -97,12 +103,15 @@
           const detail = document.createElement('small'); detail.textContent = t(item.online === true ? '已在线' : '离线'); text.append(detail);
         }
         label.append(input, text); container.append(label);
+        if (selection === focusedSelection && !input.disabled) input.focus({ preventScroll: true });
+      }
+      if (!container.firstElementChild) {
+        const empty = document.createElement('div'); empty.className = 'collaboration-empty'; empty.textContent = t(emptyText); container.append(empty);
       }
     };
     drawOptions($('collaborationDevices'), state?.devices, 'allowedDeviceIds', collaborationDraft.allowedDeviceIds, '目前没有可用的同账号电脑。');
     drawOptions($('collaborationProjects'), state?.projects, 'allowedProjectRoots', collaborationDraft.allowedProjectRoots, '没有可授权的本机项目。');
-    $('collaborationMessage').textContent = diagnostic(collaborationError || collaborationMessage) || '';
-    $('collaborationMessage').dataset.kind = collaborationError ? 'error' : collaborationMessage ? 'success' : '';
+    $('collaborationMessage').textContent = diagnostic(collaborationMessage);
   }
   function acceptCollaborationState(result, { preserveDraft = collaborationDirty } = {}) {
     const received = result?.collaboration || result;
@@ -155,6 +164,7 @@
     if (needsFreshAllowlist && (!collaborationDraft.allowedDeviceIds.some(id => deviceIds.has(id)) || !collaborationDraft.allowedProjectRoots.some(path => projectRoots.has(path)))) {
       collaborationError = ''; collaborationMessage = t('启用接收前，请至少选择一台电脑和一个本机项目。'); renderCollaboration(); return;
     }
+    const enablingControl = collaborationDraft.controlEnabled && !collaboration.controlEnabled;
     collaborationBusy = true; collaborationSaving = true; collaborationError = ''; collaborationMessage = ''; render();
     let saved = false;
     try {
@@ -167,7 +177,8 @@
       });
       if (generation !== collaborationGeneration || request !== collaborationRequest) return;
       acceptCollaborationState(result, { preserveDraft: false });
-      collaborationMessage = t('电脑协作设置已保存。'); saved = true;
+      collaborationMessage = t(enablingControl && collaboration.controlEnabled ? '电脑协作设置已保存。请完全退出并重新打开 Codex。' : '电脑协作设置已保存。');
+      saved = true;
     } catch (error) { if (generation === collaborationGeneration && request === collaborationRequest) collaborationError = error.message; }
     finally { collaborationSaving = false; if (generation === collaborationGeneration && request === collaborationRequest) collaborationBusy = false; render(); }
     if (saved) await refreshCollaboration({ preserveDraft: collaborationDirty });
@@ -224,7 +235,8 @@
     if (status?.lastError) return diagnostic(status.lastError);
     if (clockCompatibilityGuidance()) return clockCompatibilityGuidance();
     if (certificateDateGuidanceVisible()) return t(certificateDateGuidance);
-    return !status?.bridgeConnected ? t('等待本机 Codex 就绪') : t('等待服务器连接');
+    if (status?.hubState === 'connecting') return t('等待服务器连接');
+    return !status?.bridgeConnected ? t('请打开 Codex，然后重试连接。') : t('请检查网络，然后重试连接。');
   }
   function render() {
     renderUpdate();
@@ -244,8 +256,8 @@
     $('pairingHeading').textContent = changingServer ? t('更换服务器') : t('配对这台电脑');
     $('cancelPairing').hidden = !paired;
     $('pairButton').disabled = actionBusy;
-    $('pairProgress').hidden = !actionBusy;
-    $('pairProgress').textContent = busyReason === 'initialize' ? t('正在准备连接…') : t('正在配对…');
+    $('pairProgress').textContent = actionBusy ? t(busyReason === 'initialize' ? '正在准备连接…' : '正在配对…')
+      : importedPairingOrigin && !actionError ? t('已填入配对信息。') : '';
     $('openSetup').disabled = false;
     $('pasteCode').disabled = actionBusy;
     $('pasteInformation').disabled = actionBusy;
@@ -296,6 +308,7 @@
     serverTouched = true; pairingTarget = pairingOrigin(normalizedServer());
     pairingSourceMismatch = null;
     if (importedPairingOrigin && importedPairingOrigin !== pairingTarget) { $('pairingCode').value = ''; importedPairingOrigin = null; }
+    render();
   });
   $('deviceName').addEventListener('input', () => { nameTouched = true; });
   $('pairingForm').addEventListener('submit', async event => {
@@ -313,7 +326,7 @@
   $('openSetup').addEventListener('click', () => { pairingTarget = pairingOrigin(normalizedServer()); act('open-web', { origin: normalizedServer(), setup: true }); });
   $('pasteCode').addEventListener('click', async () => {
     const result = await act('paste-code');
-    if (result) { $('pairingCode').value = result.code; importedPairingOrigin = null; $('pairingCode').focus(); }
+    if (result) { $('pairingCode').value = result.code; importedPairingOrigin = null; render(); $('pairingCode').focus(); }
   });
   $('pasteInformation').addEventListener('click', async () => {
     const flow = pairingFlow;
@@ -326,7 +339,7 @@
       }
       $('server').value = result.origin; $('deviceName').value = result.name; $('pairingCode').value = result.code;
       importedPairingOrigin = pairingOrigin(result.origin);
-      serverTouched = nameTouched = true; $('pairingCode').focus();
+      serverTouched = nameTouched = true; render(); $('pairButton').focus();
     }
   });
   $('cancelPairing').addEventListener('click', () => { changingServer = false; pairingTarget = importedPairingOrigin = pairingSourceMismatch = null; pairingFlow++; render(); });
@@ -370,6 +383,7 @@
   $('controlEnabled').addEventListener('change', () => { collaborationDraft.controlEnabled = $('controlEnabled').checked; collaborationDirty = true; collaborationMessage = ''; renderCollaboration(); });
   $('receiveEnabled').addEventListener('change', () => { collaborationDraft.receiveEnabled = $('receiveEnabled').checked; collaborationDirty = true; collaborationMessage = ''; renderCollaboration(); });
   $('saveCollaboration').addEventListener('click', saveCollaboration);
+  $('refreshCollaboration').addEventListener('click', () => refreshCollaboration());
   native?.addEventListener('message', event => {
     const data = event.data;
     if (data.type === 'result') {
