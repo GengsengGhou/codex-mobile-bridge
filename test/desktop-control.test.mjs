@@ -6,6 +6,21 @@ import { DesktopControl, controlFrame, summarizeSnapshot } from '../src/desktop-
 const ID = '00000000-0000-7000-8000-000000000001';
 const OWNER = '11111111-1111-1111-1111-111111111111';
 const CLIENT = '22222222-2222-2222-2222-222222222222';
+
+test('a missing desktop control pipe has a distinct safe read diagnostic', async () => {
+  const control = new DesktopControl({ connect: () => {
+    const socket = new EventEmitter();
+    socket.destroy = () => {};
+    queueMicrotask(() => socket.emit('error', Object.assign(new Error('private socket path'), { code: 'ENOENT' })));
+    return socket;
+  } });
+  await assert.rejects(control.snapshot(ID), error => {
+    assert.equal(error.code, 'CONTROL_UNAVAILABLE');
+    assert.deepEqual(error.controlDiagnostic, { reason: 'pipe-not-found' });
+    assert.doesNotMatch(error.message, /private socket path/);
+    return true;
+  });
+});
 // Native receive fixtures encode independently: outbound controlFrame has a
 // deliberately smaller limit than desktop conversation snapshots.
 function nativeFrame(message, size) {

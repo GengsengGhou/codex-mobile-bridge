@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { projectForThread, applySidebarOrder, sidebarSorting, visibleUserText, readSidebarMetadata } from '../src/presentation.mjs';
 import { normalizeThread } from '../src/desktop.mjs';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -118,4 +119,31 @@ test('sidebar metadata retains only needed normalized preference/order values, n
   assert.deepEqual(actual.sorting, { projectThreads: 'manual', chats: 'updated_at' });
   assert.deepEqual(actual.unifiedProjectOrder, ['forest', 'dev']); assert.equal(actual.hasUnifiedProjectOrder, true);
   assert.deepEqual(actual.chatOrder, ['personal']); assert.doesNotMatch(JSON.stringify(actual), /secret|private-runtime|ignore/);
+});
+
+test('sidebar follows current SQLite project ranks and assignments ahead of the JSON left by migration', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sidebar-sqlite-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sidebarPath = join(directory, '.codex-global-state.json');
+  await writeFile(sidebarPath, JSON.stringify({ 'project-order': ['dev', 'forest'] }));
+  const db = new DatabaseSync(join(directory, '.codex-global-state.sqlite'));
+  try {
+    db.exec('CREATE TABLE settings (scope TEXT, key TEXT, value TEXT, PRIMARY KEY (scope, key)) WITHOUT ROWID');
+    const insert = db.prepare('INSERT INTO settings VALUES (?, ?, ?)');
+    const save = (scope, key, value) => insert.run(scope, key, JSON.stringify(value));
+    save('global', 'local-projects', Object.fromEntries(metadata.projects.map(project => [project.id, project])));
+    save('global', 'project-order', ['dev', 'forest']);
+    save('global', 'thread-project-assignments', metadata.assignments);
+    save('atom', 'unrelated', 'private data');
+    save('electron-owner-atoms:signed-out', 'unified-sidebar-project-order-v1',
+      ['codex:project:forest', 'chatgpt:project:unrelated', 'codex:project:dev']);
+  } finally { db.close(); }
+  const current = await readSidebarMetadata(sidebarPath);
+  assert.deepEqual(current.unifiedProjectOrder, ['forest', 'dev']);
+  assert.equal(current.hasUnifiedProjectOrder, true);
+  assert.equal(projectForThread({ id: 'moved', projectId: 'forest' }, current).projectId, 'dev');
+  const rows = applySidebarOrder(rowsForOrder(), current);
+  assert.equal(rows.find(row => row.projectId === 'forest').projectOrder, 0);
+  assert.equal(rows.find(row => row.projectId === 'dev').projectOrder, 1);
+  assert.doesNotMatch(JSON.stringify(current), /private data|unrelated/);
 });

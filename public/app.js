@@ -417,14 +417,14 @@ import { createAgentViewer } from "./agent-viewer.js";
     ui.send.disabled = !canWrite || state.sending || state.stopping || attachmentStatus.blocked || !hasInput;
     ui.olderButton.disabled = !state.connected || state.loadingOlder;
     const execution = state.execution?.threadId === state.selectedId ? state.execution : null;
-    const active = state.sendMode === "follow-up" || normalizeStatus(state.thread?.status).kind === "running" || !!(execution?.canStop && execution.turnId);
-    const showStop = active && !hasInput;
+    const active = state.sendMode === "follow-up" || normalizeStatus(execution?.statusOnly ? execution.status : state.thread?.status).kind === "running" || !!(execution?.canStop && execution.turnId);
+    const showStop = active && !hasInput && !execution?.statusOnly;
     ui.stop.hidden = !showStop;
     ui.send.hidden = showStop;
     ui.stop.disabled = state.stopping || state.sending || !state.connected || unknownPending || !!state.selectionController || !execution?.canStop || !execution.turnId;
     const stopLabel = state.stopping ? t("正在停止当前轮次") : t("停止当前轮次");
     i18n.attr(ui.stop, "aria-label", () => t(stopLabel));
-    i18n.attr(ui.stop, "title", () => showStop && !execution?.canStop ? execution?.reason || t("正在确认当前运行轮次") : t(stopLabel));
+    i18n.attr(ui.stop, "title", () => showStop && !execution?.canStop ? t(execution?.reason || "正在确认当前运行轮次") : t(stopLabel));
     const sendLabel = state.sending ? t("正在发送消息") : state.sendMode === "follow-up" ? t("补充到当前轮次") : t("发送消息");
     i18n.attr(ui.send, "aria-label", () => t(sendLabel));
     i18n.attr(ui.send, "title", () => attachmentStatus.blocked ? t("附件尚未就绪") : t(sendLabel));
@@ -438,7 +438,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     else if (!maySendSelected()) i18n.text(ui.composerHint, () => t("此会话暂不允许发送"));
     else if (!state.canSend) i18n.text(ui.composerHint, () => state.sendDisabledReason || t("此会话当前不允许发送"));
     else if (attachmentStatus.blocked) i18n.text(ui.composerHint, () => t("附件尚未就绪，草稿已保留"));
-    else if (showStop && ui.stop.disabled && !state.sending && !state.stopping) i18n.text(ui.composerHint, () => execution?.reason || t("正在确认当前运行轮次"));
+    else if (showStop && ui.stop.disabled && !state.sending && !state.stopping) i18n.text(ui.composerHint, () => t(execution?.reason || "正在确认当前运行轮次"));
     else i18n.text(ui.composerHint, () => "");
     ui.composerHint.classList.toggle("sr-only", !ui.composerHint.textContent);
     updateCreateControls();
@@ -837,20 +837,23 @@ import { createAgentViewer } from "./agent-viewer.js";
       const execution = await requestApi(`/api/threads/${encodeURIComponent(id)}/control`);
       if (id !== state.selectedId || token !== state.switching || execution.threadId !== id) return;
       if (JSON.stringify(state.execution) !== JSON.stringify(execution)) state.changeRevision += 1;
+      const wasStatusOnly = state.execution?.statusOnly;
       state.execution = execution;
+      ui.refreshControl.hidden = execution.statusOnly === true;
+      if ((execution.statusOnly || wasStatusOnly) && state.thread?.id === id) renderThreadHeader();
       if (execution.available === false) {
         state.controlUnavailable = true;
-        state.controlRetry = execution.standby !== true;
+        state.controlRetry = execution.standby !== true && execution.statusOnly !== true;
         if (execution.standby === true) {
           ui.controlState.dataset.kind = "standby";
           i18n.text(ui.controlSummary, () => t(execution.reason || "会话待命，发送时沿用桌面设置"));
           ui.controlState.hidden = state.pendingCards.size === 0;
         } else {
           delete ui.controlState.dataset.kind;
-          i18n.text(ui.controlSummary, () => execution.reason || t("运行控制快照暂不可用，保留当前待处理内容。"));
+          i18n.text(ui.controlSummary, () => t(execution.reason || "运行控制快照暂不可用，保留当前待处理内容。"));
           ui.controlState.hidden = false;
         }
-        for (const [key, entry] of state.pendingCards) updatePendingCard(id, entry.card, entry.card.__pendingControls.request);
+        for (const entry of state.pendingCards.values()) updatePendingCard(id, entry.card, entry.card.__pendingControls.request);
         return;
       }
       state.controlUnavailable = false;
@@ -859,13 +862,16 @@ import { createAgentViewer } from "./agent-viewer.js";
       renderPendingRequests(execution);
     } catch (error) {
       if (id === state.selectedId && token === state.switching) {
+        const wasStatusOnly = state.execution?.statusOnly;
         state.execution = null;
+        if (wasStatusOnly && state.thread?.id === id) renderThreadHeader();
         state.controlUnavailable = true;
         state.controlRetry = true;
+        ui.refreshControl.hidden = false;
         delete ui.controlState.dataset.kind;
         i18n.text(ui.controlSummary, () => t`暂时无法读取运行控制：${t(error.message)}`);
         ui.controlState.hidden = false;
-        for (const [key, entry] of state.pendingCards) updatePendingCard(id, entry.card, entry.card.__pendingControls.request);
+        for (const entry of state.pendingCards.values()) updatePendingCard(id, entry.card, entry.card.__pendingControls.request);
       }
     } finally {
       state.controlReads.delete(id);
@@ -1128,10 +1134,13 @@ import { createAgentViewer } from "./agent-viewer.js";
     const localState = readResponseState(threadId, request);
     const readinessReason = requestReadinessReason(request);
     const blocked = state.controlUnavailable || !requestIsActionable(request) || state.responding.has(key) || localState === "unknown" || localState === "delivered";
-    controls.accept && (controls.accept.disabled = blocked);
-    controls.decline && (controls.decline.disabled = blocked);
+    const statusOnly = state.execution?.statusOnly === true;
+    for (const button of [controls.accept, controls.decline]) {
+      if (button) { button.disabled = blocked; button.hidden = statusOnly; }
+    }
     for (const button of controls.form?.querySelectorAll("button") || []) if (button !== controls.submit) button.disabled = blocked;
     if (controls.submit) {
+      controls.submit.hidden = statusOnly;
       controls.submit.dataset.locked = blocked ? "true" : "false";
       updateQuestionSubmit(card, request);
     }
@@ -1146,7 +1155,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     } else if (!requestIsActionable(request)) {
       controls.disabledReason.hidden = false;
       i18n.text(controls.disabledReason, () => request.disabledReason || readinessReason || t("此请求当前不可提交。"));
-    } else if (state.controlUnavailable) {
+    } else if (state.controlUnavailable && !statusOnly) {
       controls.disabledReason.hidden = false;
       i18n.text(controls.disabledReason, () => t("无法确认请求仍有效。刷新状态前不能提交。"));
     }
@@ -2052,7 +2061,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     i18n.text(ui.title, () => text(thread.title, t("未命名会话")));
     i18n.attr(ui.title, "title", () => text(thread.title, t("未命名会话")));
     i18n.text(ui.subtitle, () => projectGroup(combined).key === "unassigned" ? t("其他会话") : projectName);
-    const status = normalizeStatus(thread.status);
+    const status = normalizeStatus(state.execution?.statusOnly && state.execution.threadId === thread.id ? state.execution.status : thread.status);
     ui.status.hidden = false;
     i18n.text(ui.status, () => t(status.label));
     ui.status.dataset.kind = status.kind;
@@ -2482,6 +2491,7 @@ import { createAgentViewer } from "./agent-viewer.js";
     state.execution = null;
     state.controlUnavailable = false;
     state.controlRetry = false;
+    ui.refreshControl.hidden = false;
     for (const entry of state.pendingCards.values()) entry.card.remove();
     state.pendingCards.clear();
     ui.pendingRequests.replaceChildren();
@@ -2585,7 +2595,8 @@ import { createAgentViewer } from "./agent-viewer.js";
   function schedulePoll(delay) {
     clearTimeout(state.pollTimer);
     if (document.visibilityState !== "visible") return;
-    const active = normalizeStatus(state.thread?.status).kind === "running" || /requires|waiting|approval|attention/i.test(text(state.thread?.status))
+    const status = state.execution?.statusOnly ? state.execution.status : state.thread?.status;
+    const active = normalizeStatus(status).kind === "running" || /requires|waiting|approval|attention/i.test(text(status))
       || [...state.turns.values()].some(turn => normalizeStatus(turn.status).kind === "running");
     const pending = !!state.execution?.pendingRequestCount || state.pendingCards.size > 0 || state.sending || state.responding.size > 0 || state.pendingMessages.length > 0;
     const interval = delay ?? (state.forcePoll || state.controlRetry ? 3000 : syncPollDelay({ active, pending, unavailable: !state.connected, idlePolls: state.idlePolls }));

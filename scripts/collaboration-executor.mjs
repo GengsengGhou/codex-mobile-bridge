@@ -113,11 +113,17 @@ export function createCollaborationExecutor({ root, config, configPath = resolve
       const control = await bridge(source, `/api/threads/${q.threadId}/control`);
       if (control.threadId !== q.threadId) fail('DESKTOP_PROTOCOL_ERROR', 502);
       if (q.operation === 'stop') {
+        if (control.statusOnly === true) fail('CONTROL_UNAVAILABLE', 409);
         if (typeof q.turnId !== 'string' || !q.turnId || control.turnId !== q.turnId || !control.canStop) fail('RUN_CHANGED', 409);
         await thread(source, q.threadId); await policy(source);
         output = await bridge(source, `/api/threads/${q.threadId}/stop`, { turnId: q.turnId });
         if (output.threadId !== q.threadId || output.turnId !== q.turnId) fail('DESKTOP_PROTOCOL_ERROR', 502);
-      } else output = { threadId: q.threadId, status: result.thread.status, available: control.available, turnId: control.turnId, needsAttention: control.pendingRequestCount > 0, canStop: control.canStop, ...(control.code ? { code: control.code } : {}) };
+      } else {
+        output = { threadId: q.threadId, status: control.statusOnly ? control.status : result.thread.status,
+          available: control.available, turnId: control.turnId, canStop: control.canStop,
+          needsAttention: Number.isInteger(control.pendingRequestCount) ? control.pendingRequestCount > 0 : null,
+          ...(control.statusOnly ? { statusOnly: true } : {}), ...(control.code ? { code: control.code } : {}) };
+      }
     } else {
       if (typeof q.path !== 'string' || q.path.length > 4096 || q.path.includes('\\') || q.path.includes(':') || q.path.startsWith('/') || q.path.split('/').some(s => s === '..' || s.startsWith('.')) || /[\x00-\x1f]/.test(q.path)) fail('FILE_NOT_AUTHORIZED');
       if (q.operation === 'files') output = await bridge(source, `/api/threads/${q.threadId}/files?path=${encodeURIComponent(q.path)}`);

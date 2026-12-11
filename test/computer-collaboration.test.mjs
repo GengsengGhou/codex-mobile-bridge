@@ -40,7 +40,11 @@ function desktop(root, label) {
     send: async (id, prompt) => { counts.sends++; threads.get(id).lastPrompt = prompt; },
   };
   const control = {
-    snapshot: async id => ({ threadId: id, currentTurnId: threads.get(id).turnId || null, pendingRequests: threads.get(id).pending ? [{ type: 'approval', requestId: 'approval-1', attemptId: randomUUID(), fingerprint: 'a'.repeat(64), title: 'Approve?' }] : [] }),
+    snapshot: async id => {
+      const task = threads.get(id);
+      if (task.statusOnly) throw Object.assign(new Error('Control unavailable'), { code: 'CONTROL_UNAVAILABLE', controlDiagnostic: { reason: 'pipe-not-found' } });
+      return { threadId: id, currentTurnId: task.turnId || null, pendingRequests: task.pending ? [{ type: 'approval', requestId: 'approval-1', attemptId: randomUUID(), fingerprint: 'a'.repeat(64), title: 'Approve?' }] : [] };
+    },
     stop: async (id, turnId) => { assert.equal(threads.get(id).turnId, turnId); counts.stops++; delete threads.get(id).turnId; return { stopped: true }; },
   };
   return { bridge, control, counts, project, threads, first };
@@ -87,6 +91,16 @@ test('real Hub + dual connectors + MCP stdio: authorized native tasks, durable r
   assert.equal((await clientA.wait(B.config.deviceId, id, { timeoutMs: 0 })).timedOut, false);
   B.threads.get(id).pending = true;
   assert.equal((await clientA.call(B.config.deviceId, { operation: 'status', threadId: id })).needsAttention, true);
+  B.threads.get(id).statusOnly = true;
+  const readOnly = await clientA.wait(B.config.deviceId, id, { timeoutMs: 0 });
+  assert.equal(readOnly.status, 'running');
+  assert.equal(readOnly.statusOnly, true);
+  assert.equal(readOnly.needsAttention, null);
+  assert.equal(readOnly.timedOut, true);
+  await assert.rejects(clientA.call(B.config.deviceId, { operation: 'stop', threadId: id, turnId: 'turn-1' }), e => e.code === 'CONTROL_UNAVAILABLE');
+  B.threads.get(id).status = 'idle';
+  assert.equal((await clientA.wait(B.config.deviceId, id, { timeoutMs: 0 })).timedOut, false);
+  B.threads.get(id).statusOnly = false;
   await assert.rejects(clientA.call(B.config.deviceId, { operation: 'respond', threadId: id }), e => e.code === 'INVALID_COLLABORATION_REQUEST');
   await writeFile(resolve(B.project.path, 'result.txt'), 'fixture artifact');
   const download = await clientA.download(B.config.deviceId, id, 'result.txt'); assert.equal(await readFile(download.localPath, 'utf8'), 'fixture artifact'); assert.ok(download.localPath.startsWith(resolve(A.root, '.local/collaboration-downloads')));

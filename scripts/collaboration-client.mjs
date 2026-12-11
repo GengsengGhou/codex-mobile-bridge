@@ -93,7 +93,11 @@ export function createCollaborationClient({ root, fetchImpl } = {}) {
       do {
         try { status = await remote(deviceId, { operation: 'status', threadId }, { timeoutMs: Math.max(1, Math.ceil(Math.min(5000, timeoutMs === 0 ? 5000 : deadline - performance.now()))) }); }
         catch (e) { return { threadId, available: false, timedOut: performance.now() >= deadline, code: e.code || 'STATUS_UNAVAILABLE', ...(e.network?.category === 'TLS_DATE' ? { message: certificateDateMessage } : e.network?.category === 'CLOCK' ? { message: e.message } : {}) }; }
-        if (!status.available || status.needsAttention || !status.turnId || turnId && status.turnId !== turnId) return { ...status, timedOut: false };
+        if (status.statusOnly === true) {
+          if (turnId || !/^(active|running|in_progress|inprogress)$/i.test(status.status)) return { ...status, timedOut: false };
+        } else if (!status.available || status.needsAttention || !status.turnId || turnId && status.turnId !== turnId) {
+          return { ...status, timedOut: false };
+        }
         if (performance.now() >= deadline) break;
         await new Promise(resolve => setTimeout(resolve, Math.min(1000, deadline - performance.now())));
       } while (performance.now() <= deadline);

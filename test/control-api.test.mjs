@@ -189,6 +189,28 @@ test('a loaded owner missing is a failure rather than cold standby', async t => 
   assert.match(body.reason, /暂时无法读取/);
 });
 
+test('known unsupported desktop control preserves the reported status and withholds actions', async t => {
+  for (const [status, code, reason, standby] of [
+    ['active', 'CONTROL_UNAVAILABLE', 'pipe-not-found', false],
+    ['idle', 'CONTROL_UNAVAILABLE', 'pipe-not-found', true],
+    ['notLoaded', 'PROTOCOL_INCOMPATIBLE', 'no-handler-for-request', true],
+    ['unknown', 'PROTOCOL_INCOMPATIBLE', 'request-version-mismatch', false],
+  ]) {
+    const f = await fixture(t, { properties: { status }, controlError: code, controlDiagnostic: { reason } });
+    const body = await (await f.read(ID)).json();
+    assert.equal(body.statusOnly, true);
+    assert.equal(body.status, status);
+    assert.equal(body.available, false);
+    assert.equal(body.canStop, false);
+    assert.equal(body.standby === true, standby);
+    assert.equal(body.turnId, undefined);
+    assert.equal(body.pendingRequests, undefined);
+    assert.match(body.reason, /Codex 桌面/);
+    assert.equal(f.stops(), 0);
+    assert.equal(f.responses(), 0);
+  }
+});
+
 test('unavailable read diagnostics whitelist reason codes without exposing native text', async t => {
   const f = await fixture(t, { controlError: 'OWNER_UNAVAILABLE', controlDiagnostic: { reason: 'private prompt and token', method: 'private-native-data', version: 1 } });
   const body = await (await f.read(ID)).json();

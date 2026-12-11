@@ -15,6 +15,11 @@ const MAX_INBOUND_FRAME = 32 * 1024 * 1024;
 // Their initialize response has no method-version negotiation payload.
 export const CONTROL_PROTOCOL = Object.freeze({ initialize: 0, owner: 1, following: 1, snapshot: 11, interrupt: 4, response: 1, start: 2, steer: 1 });
 const fail = (message, code = 'CONTROL_UNAVAILABLE', status = 503) => new BridgeError(message, code, status);
+function connectionFailure(error) {
+  const failed = fail('Desktop control connection unavailable');
+  if (error?.code === 'ENOENT') failed.controlDiagnostic = { reason: 'pipe-not-found' };
+  return failed;
+}
 function rejectedRequest(pending, nativeError) {
   const reason = ['no-client-found', 'client-disconnected', 'server-closed', 'request-timeout', 'request-version-mismatch', 'no-handler-for-request'].includes(nativeError) ? nativeError : 'unknown-desktop-error';
   const incompatible = ['request-version-mismatch', 'no-handler-for-request'].includes(reason);
@@ -58,9 +63,9 @@ class ControlPeer {
   async open() {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.close(); reject(fail('Desktop control connection timed out')); }, this.timeoutMs);
-      try { this.socket = this.connectSocket(this.pipePath); } catch { clearTimeout(timer); reject(fail('Desktop control connection unavailable')); return; }
+      try { this.socket = this.connectSocket(this.pipePath); } catch (error) { clearTimeout(timer); reject(connectionFailure(error)); return; }
       this.socket.on('data', chunk => this.onData(chunk));
-      this.socket.on('error', () => { clearTimeout(timer); reject(fail('Desktop control connection unavailable')); this.disconnect(); });
+      this.socket.on('error', error => { clearTimeout(timer); reject(connectionFailure(error)); this.disconnect(); });
       this.socket.on('close', () => this.disconnect());
       this.socket.once('connect', () => { clearTimeout(timer); resolve(); });
     });

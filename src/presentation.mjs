@@ -1,4 +1,9 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+
+const ATOM_SCOPE = 'electron-persisted-atom-state';
+const OWNER_SCOPE_PREFIX = 'electron-owner-atoms:';
+const SIDEBAR_KEYS = ['local-projects', 'thread-project-assignments', 'projectless-thread-ids', 'project-order', 'sidebar-project-thread-orders'];
+const SIDEBAR_ATOMS = ['flat-project-sidebar-preferences-v1', 'codex-sidebar-sort-mode-v1', 'unified-sidebar-project-order-v1', 'unified-sidebar-chat-order-v1'];
 
 export function canonicalPath(value) {
   if (typeof value !== 'string') return '';
@@ -16,11 +21,42 @@ export function sidebarSorting(preferences, legacyMode) {
 const stringIds = value => Array.isArray(value) ? [...new Set(value.filter(id => typeof id === 'string' && id))] : [];
 const nativeIds = (value, prefix) => stringIds(value).filter(id => id.startsWith(prefix)).map(id => id.slice(prefix.length));
 
+async function readSqliteSidebarState(path) {
+  if (!path.endsWith('.json')) return null;
+  const sqlitePath = path.slice(0, -5) + '.sqlite';
+  try {
+    if (!(await stat(sqlitePath)).isFile()) return null;
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(sqlitePath, { readOnly: true });
+    try {
+      const placeholders = keys => keys.map(() => '?').join(', ');
+      const rows = db.prepare(`SELECT scope, key, value FROM settings
+        WHERE (scope = 'global' AND key IN (${placeholders(SIDEBAR_KEYS)}))
+          OR ((scope = 'atom' OR scope GLOB 'electron-owner-atoms:*') AND key IN (${placeholders(SIDEBAR_ATOMS)}))`)
+        .all(...SIDEBAR_KEYS, ...SIDEBAR_ATOMS);
+      const state = Object.create(null);
+      for (const { scope, key, value } of rows) {
+        let parsed;
+        try { parsed = JSON.parse(value); } catch { continue; }
+        if (scope === 'global') state[key] = parsed;
+        else {
+          const atomScope = scope === 'atom' ? ATOM_SCOPE : scope;
+          (state[atomScope] ??= Object.create(null))[key] = parsed;
+        }
+      }
+      return Object.keys(state).length ? state : null;
+    } finally { db.close(); }
+  } catch { return null; }
+}
+
 // Only sidebar membership and ordering preferences are retained.
 export async function readSidebarMetadata(path) {
   try {
-    const state = JSON.parse(await readFile(path, 'utf8'));
-    const atoms = state['electron-persisted-atom-state'] ?? {};
+    const state = await readSqliteSidebarState(path) ?? JSON.parse(await readFile(path, 'utf8'));
+    const ownerAtoms = Object.entries(state).filter(([key, value]) =>
+      key.startsWith(OWNER_SCOPE_PREFIX) && value && SIDEBAR_ATOMS.some(atom => Object.hasOwn(value, atom)));
+    // Use global preferences when the active owner cannot be inferred from the saved state.
+    const atoms = ownerAtoms.length === 1 ? { ...state[ATOM_SCOPE], ...ownerAtoms[0][1] } : state[ATOM_SCOPE] ?? {};
     return {
       projects: Object.values(state['local-projects'] ?? {}).filter(p => p && typeof p.id === 'string').map(p => ({ id: p.id, name: p.name, rootPaths: Array.isArray(p.rootPaths) ? p.rootPaths.filter(p => typeof p === 'string') : [] })),
       assignments: state['thread-project-assignments'] ?? {},

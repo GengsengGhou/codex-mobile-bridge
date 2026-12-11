@@ -1,6 +1,6 @@
 # Codex Mobile Bridge
 
-用手机浏览器查看和继续电脑上的 Codex 会话。出门时也能发送消息、查看运行进度、处理审批和下载结果。任务由运行 Codex 的 Windows 电脑执行。
+用手机浏览器查看和继续电脑上的 Codex 会话。出门时也能发送消息、查看运行进度和下载结果。任务由运行 Codex 的 Windows 电脑执行。
 
 [下载 Windows 安装器](https://github.com/GengsengGhou/codex-mobile-bridge/releases/latest/download/CodexMobileConnector-Setup.exe) · [发行说明](https://github.com/GengsengGhou/codex-mobile-bridge/releases/latest) · [服务器部署指南](docs/native-vps-deployment.md)
 
@@ -19,7 +19,8 @@
 ## 手机上能做什么
 
 - 浏览项目和历史会话，搜索、置顶和整理常用会话。
-- 新建或继续会话、发消息、处理支持的审批，也可以停止运行。发送新一轮消息时，可选用桌面提供的模型、推理强度和权限。
+- 新建或继续会话、发消息。发送新一轮消息时，可选用桌面提供的模型、推理强度和权限。
+- 所用 Codex 桌面版本支持时，可在手机网页停止任务和处理审批。页面提示在桌面操作时，请回到运行任务的电脑处理。
 - 浏览、预览和下载会话工作区的文件，或上传附件。消息支持 Markdown、公式和 Mermaid 图表。
 
 ## 两台电脑之间派任务
@@ -31,6 +32,8 @@
 ## 更新
 
 在 Windows 连接器的 **设置 → 应用更新** 中点击 **检查更新**。发现新版后，可点击 **下载并升级**，也可以下载新版安装器，在原安装目录运行。原配对和电脑协作授权会随升级保留。使用电脑协作时，升级后请完全退出并重新打开 Codex。
+
+已经安装 4.0.0 的用户，可从发行页下载当前安装器，在原目录选择 **修复安装**，即可安装这次兼容修复。 [下载 Windows 安装器](https://github.com/GengsengGhou/codex-mobile-bridge/releases/download/v4.0.0/CodexMobileConnector-Setup.exe)
 
 设备列表和手机会话由 Hub 提供。管理员更新 Hub 后，用户即可在原来的网址使用新版网页。自行部署时，请从发行页面下载部署包和校验清单，按指南备份数据和更新。[服务器部署与升级](docs/native-vps-deployment.md#数据库备份与升级)
 

@@ -1310,6 +1310,44 @@ test('unavailable control snapshots retry quickly and preserve pending cards thr
   assert.deepEqual(ui.errors, []);
 });
 
+test('read-only desktop status hides unsupported controls until a native snapshot returns', async t => {
+  let status = 'active';
+  let nativeControl = false;
+  const ui = await mount(t, call => {
+    if (call.path === '/api/status') return response({ connected: true, canSend: true, sendScope: 'all-local', defaultThreadId: A, executionControl: true });
+    if (call.path === `/api/threads/${A}/control`) {
+      if (nativeControl) return response({ threadId: A, available: true, canStop: true, turnId: 'native-turn', pendingRequestCount: 0 });
+      return response({
+        threadId: A, available: false, statusOnly: true, status, canStop: false, standby: status === 'idle',
+        reason: '停止或处理审批请在 Codex 桌面操作。',
+      });
+    }
+  }, { automaticClock: true });
+  const badge = ui.doc.getElementById('threadStatus');
+  await until(() => badge.dataset.kind === 'running', 'desktop status read');
+  const stop = ui.doc.getElementById('stopButton'), send = ui.doc.getElementById('sendButton'), refresh = ui.doc.getElementById('refreshControl');
+  assert.equal(stop.hidden, true);
+  assert.equal(refresh.hidden, true);
+  assert.equal(send.hidden, false);
+  const input = ui.doc.getElementById('promptInput');
+  input.value = 'Continue';
+  input.dispatchEvent(new ui.window.Event('input', { bubbles: true }));
+  assert.equal(send.disabled, false);
+  input.value = '';
+  input.dispatchEvent(new ui.window.Event('input', { bubbles: true }));
+  assert.match(ui.doc.getElementById('controlSummary').textContent, /Codex 桌面/);
+  status = 'idle';
+  ui.window.dispatchEvent(new ui.window.Event('focus'));
+  await ui.clock.advance(0);
+  await until(() => badge.dataset.kind !== 'running' && ui.doc.getElementById('controlState').hidden, 'now idle');
+  nativeControl = true;
+  ui.window.dispatchEvent(new ui.window.Event('focus'));
+  await ui.clock.advance(0);
+  await until(() => !stop.hidden && !stop.disabled, 'desktop control recovered');
+  assert.equal(refresh.hidden, false);
+  assert.equal(ui.requests.some(call => call.method === 'POST'), false);
+});
+
 test('honest standby control snapshots stay on the normal polling cadence', async t => {
   let reads = 0;
   const ui = await mount(t, call => {
