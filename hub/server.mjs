@@ -132,7 +132,13 @@ export function createHubServer({ store = new HubStore(), publicOrigin, allowIns
         const forwarded = Readable.from([bytes]);
         forwarded.method = 'POST'; forwarded.headers = { 'content-type': 'application/json', 'content-length': String(bytes.length) }; forwarded.complete = true;
         const abort = () => forwarded.emit('aborted'); req.on('aborted', abort);
-        try { await relay.proxy(target, forwarded, res, '/api/collaboration', { userId: source.userId, deviceId: target, sourceToken: credential, collaboration: { sourceDeviceId: source.id, targetDeviceId: target } }); }
+        try {
+          await relay.proxy(target, forwarded, res, '/api/collaboration', {
+            userId: source.userId, deviceId: target, sourceToken: credential,
+            fileDownload: body.operation === 'file' && body.kind === 'file-chunks-v1',
+            collaboration: { sourceDeviceId: source.id, targetDeviceId: target },
+          });
+        }
         finally { req.off('aborted', abort); }
         return;
       }

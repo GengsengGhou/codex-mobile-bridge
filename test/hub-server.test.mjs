@@ -11,6 +11,34 @@ import { hashPassword } from '../hub/auth.mjs';
 import { createHubServer } from '../hub/server.mjs';
 import { startConnector } from '../hub/connector.mjs';
 
+test('only chunked file operations select file bandwidth and connector identity stays exact', async t => {
+  const store = new HubStore();
+  const owner = store.createUser({ name: 'owner', salt: 'salt', hash: 'hash', role: 'admin', initialAdmin: true });
+  const source = store.consumePairing(store.pairing(owner.id).pairingCode);
+  const target = store.consumePairing(store.pairing(owner.id).pairingCode);
+  const contexts = [];
+  const relay = {
+    async proxy(id, req, res, path, context) { contexts.push(context); req.resume(); res.end(); },
+    close() {},
+  };
+  const server = createHubServer({ store, allowInsecureLocal: true, relay });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); store.close(); });
+  const url = `http://127.0.0.1:${server.address().port}/api/hub/collaboration/devices/${target.deviceId}`;
+  for (const body of [{ operation: 'file', kind: 'file-chunks-v1' }, { operation: 'file' }, { operation: 'list', kind: 'file-chunks-v1' }]) {
+    const response = await fetch(url, {
+      method: 'POST', body: JSON.stringify(body),
+      headers: { authorization: `Bearer ${source.deviceToken}`, 'x-bridge-client': 'computer-v1', 'content-type': 'application/json' },
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  assert.deepEqual(contexts.map(context => context.fileDownload), [true, false, false]);
+  for (const context of contexts) {
+    assert.deepEqual(context.collaboration, { sourceDeviceId: source.deviceId, targetDeviceId: target.deviceId });
+  }
+});
+
 test('rejected revoked-device upgrade handles a peer reset without crashing the hub process', async () => {
   const storeUrl = new URL('../hub/store.mjs', import.meta.url).href;
   const serverUrl = new URL('../hub/server.mjs', import.meta.url).href;

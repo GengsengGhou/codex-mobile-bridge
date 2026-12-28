@@ -1,7 +1,8 @@
-import { resolve, basename } from 'node:path';
-import { open, mkdir, lstat, access } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { access } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { effectivePolicy, readPrivate, reservePrivate, UUID, fail, definitiveRejection, collaborationAuthorizationMessage } from './collaboration-common.mjs';
+import { effectivePolicy, readPrivate, reservePrivate, UUID, fail, definitiveRejection, collaborationAuthorizationMessage, FILE_CHUNK_KIND, FILE_CHUNK_TYPE, parseFileChunk } from './collaboration-common.mjs';
+import { downloadFile } from './collaboration-download.mjs';
 import { connectorMayRun } from './connector-control.mjs';
 import { collaborationNetworkError, certificateDateMessage } from './network-error.mjs';
 import { clockAwareHubFetch } from './hub-clock.mjs';
@@ -9,23 +10,33 @@ import { performance } from 'node:perf_hooks';
 
 const dateGuidance = error => error.network?.category === 'TLS_DATE' ? ` ${certificateDateMessage}` : error.network?.category === 'CLOCK' ? ` ${error.message}` : '';
 
-export async function hubCollaboration(config, targetDeviceId, request, { fetchImpl, timeoutMs = 25000 } = {}) {
+export async function hubCollaboration(config, targetDeviceId, request, { fetchImpl, timeoutMs = 25000, signal } = {}) {
   const url = new URL(config.hubOrigin);
   if (url.username || url.password || url.pathname !== '/' || url.search || url.hash || !(url.protocol === 'https:' || config.allowInsecureLocal && url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname))) fail('INVALID_HUB', 400);
   if (!UUID.test(config.deviceId || '') || !/^[A-Za-z0-9_-]{43}$/.test(config.deviceToken || '')) fail('INVALID_DEVICE', 400);
   let response;
-  try { response = await (fetchImpl || ((endpoint, options) => clockAwareHubFetch(config, endpoint, options)))(url.origin + '/api/hub/collaboration/devices' + (targetDeviceId ? '/' + targetDeviceId : ''), { method: targetDeviceId ? 'POST' : 'GET', redirect: 'error', headers: { authorization: `Bearer ${config.deviceToken}`, 'x-bridge-client': 'computer-v1', ...(targetDeviceId ? { 'content-type': 'application/json' } : {}) }, body: targetDeviceId ? JSON.stringify(request) : undefined, signal: AbortSignal.timeout(timeoutMs) }); }
+  const timeout = AbortSignal.timeout(timeoutMs);
+  try { response = await (fetchImpl || ((endpoint, options) => clockAwareHubFetch(config, endpoint, options)))(url.origin + '/api/hub/collaboration/devices' + (targetDeviceId ? '/' + targetDeviceId : ''), { method: targetDeviceId ? 'POST' : 'GET', redirect: 'error', headers: { authorization: `Bearer ${config.deviceToken}`, 'x-bridge-client': 'computer-v1', ...(targetDeviceId ? { 'content-type': 'application/json' } : {}) }, body: targetDeviceId ? JSON.stringify(request) : undefined, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }); }
   catch (error) { throw collaborationNetworkError(error); }
   if ([404, 405].includes(response.status) && !targetDeviceId || response.status === 401 && !response.headers.get('content-type')?.includes('json')) fail('FEATURE_UNAVAILABLE', 503, '服务器尚未支持电脑协作，请由管理员更新服务器后重试。');
   let size = 0; const parts = [];
   try { for await (const part of response.body) { size += part.length; if (size > 2 * 1024 * 1024) fail('RESULT_TOO_LARGE', 413); parts.push(part); } }
   catch (error) { if (error.code === 'RESULT_TOO_LARGE') throw error; throw collaborationNetworkError(error); }
+  if (response.ok && request?.operation === 'file' && request.kind === FILE_CHUNK_KIND && response.headers.get('content-type') === FILE_CHUNK_TYPE) {
+    return parseFileChunk(Buffer.concat(parts));
+  }
   let result; try { result = JSON.parse(Buffer.concat(parts).toString()); } catch { fail('FEATURE_UNAVAILABLE', 503, '服务器尚未支持电脑协作，请由管理员更新服务器后重试。'); }
   if (!targetDeviceId && !response.ok && ['FORBIDDEN', 'LOGIN_REQUIRED', 'NOT_FOUND'].includes(result.code)) fail('FEATURE_UNAVAILABLE', 503, '服务器尚未支持电脑协作，请由管理员更新服务器后重试。');
   if (!response.ok) fail(result.code || 'FEATURE_UNAVAILABLE', response.status, result.code === 'DEVICE_REVOKED' ? '服务器未接受当前设备凭据。请核对当前服务器和配对身份；必要时重新配对，再明确保存电脑协作授权。' : result.error);
   if (!targetDeviceId && (result.version !== 1 || result.sourceDeviceId !== config.deviceId || !Array.isArray(result.devices))) fail('FEATURE_UNAVAILABLE', 503);
   return result;
 }
+function checkDownloadBinding(current, original) {
+  if (current.deviceId !== original.deviceId || current.deviceToken !== original.deviceToken || current.hubOrigin !== original.hubOrigin) {
+    fail('COLLABORATION_BINDING_CHANGED', 403, collaborationAuthorizationMessage);
+  }
+}
+
 export function createCollaborationClient({ root, fetchImpl } = {}) {
   root = resolve(root);
   const configPath = resolve(root, '.local/hub-connector.json'), policyPath = resolve(root, '.local/computer-collaboration.json'), journalPath = resolve(root, '.local/collaboration-outbox');
@@ -44,11 +55,16 @@ export function createCollaborationClient({ root, fetchImpl } = {}) {
     }
     return config;
   }
-  async function remote(deviceId, request, options = {}) {
+  async function remote(deviceId, request, { binding, ...options } = {}) {
     const config = await enabled();
+    if (binding) checkDownloadBinding(config, binding);
     if (!UUID.test(deviceId || '') || deviceId === config.deviceId) fail('INVALID_DEVICE', 400);
     const result = await hubCollaboration(config, deviceId, request, { fetchImpl, ...options });
-    try { const current = await enabled(); if (current.deviceId !== config.deviceId || current.hubOrigin !== config.hubOrigin) fail('COLLABORATION_BINDING_CHANGED'); }
+    try {
+      const current = await enabled();
+      if (binding) checkDownloadBinding(current, binding);
+      if (current.deviceId !== config.deviceId || current.hubOrigin !== config.hubOrigin) fail('COLLABORATION_BINDING_CHANGED');
+    }
     catch (e) { e.collaborationDispatched = ['accepted', 'created', 'unknown'].includes(result?.state); throw e; }
     return result;
   }
@@ -103,18 +119,28 @@ export function createCollaborationClient({ root, fetchImpl } = {}) {
       } while (performance.now() <= deadline);
       return { ...status, timedOut: true };
     },
-    async download(deviceId, threadId, path) {
-      const result = await remote(deviceId, { operation: 'file', threadId, path });
-      if (result.threadId !== threadId || result.path !== path || typeof result.bytes !== 'string' || !/^[a-f0-9]{64}$/.test(result.sha256 || '') || result.size > 1024 * 1024) fail('FILE_PROTOCOL_ERROR', 502);
-      const bytes = Buffer.from(result.bytes, 'base64');
-      if (bytes.length !== result.size || createHash('sha256').update(bytes).digest('hex') !== result.sha256) fail('FILE_PROTOCOL_ERROR', 502);
-      const directory = resolve(root, '.local/collaboration-downloads');
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      if ((await lstat(directory)).isSymbolicLink() || (await lstat(resolve(root, '.local'))).isSymbolicLink()) fail('DOWNLOAD_DIRECTORY_UNSAFE');
-      const name = basename(path).replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100) || 'result';
-      const destination = resolve(directory, randomUUID() + '-' + name);
-      const handle = await open(destination, 'wx', 0o600); try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
-      return { deviceId, threadId, path, localPath: destination, size: bytes.length, sha256: result.sha256 };
+    async download(deviceId, threadId, path, { signal, onProgress, downloadId, transferId } = {}) {
+      const binding = await enabled();
+      const request = { operation: 'file', kind: FILE_CHUNK_KIND, threadId, path };
+      const readPart = async cursor => {
+        const query = cursor ? { ...request, cursor } : request;
+        const options = { binding, signal, timeoutMs: 100000 };
+        try { return await remote(deviceId, query, options); }
+        catch (error) {
+          // File reads are idempotent. Retry only this part after a transient disconnect.
+          if (!signal?.aborted && ['RESET', 'TIMEOUT'].includes(error.network?.category)) return remote(deviceId, query, options);
+          if (!cursor && error.code === 'FILE_NOT_AUTHORIZED') {
+            const capabilities = await remote(deviceId, { operation: 'capabilities' }, { binding, signal });
+            if (capabilities.fileTransfer !== FILE_CHUNK_KIND) {
+              fail('FILE_NOT_AUTHORIZED', 403, '对方连接器只支持 1 MiB 以内的授权文本、图片和 PDF。下载更大的文件请更新对方连接器。');
+            }
+          }
+          throw error;
+        }
+      };
+      return downloadFile({ root, binding, deviceId, request, readPart, signal, onProgress, downloadId, transferId,
+        checkBinding: async () => checkDownloadBinding(await enabled(), binding),
+      });
     }
   };
 }

@@ -2,6 +2,7 @@ import http from 'node:http';
 import WebSocket from 'ws';
 import { classifyNetworkError, networkErrorMessage } from '../scripts/network-error.mjs';
 import { hubClockTransport } from '../scripts/hub-clock.mjs';
+import { FILE_CHUNK_KIND, FILE_CHUNK_TYPE, encodeFileChunk } from '../scripts/collaboration-common.mjs';
 import { allowedBridgeRequest, control, binary, decode, FRAME_BYTES, MAX_PAYLOAD, UPLOAD_LIMIT, DOWNLOAD_LIMIT, selectHeaders, REQUEST_HEADERS, RESPONSE_HEADERS } from './protocol.mjs';
 
 export function startConnector({ hubOrigin, deviceId, deviceToken, bridgePort = 4317, allowInsecureLocal = false, WebSocketImpl = WebSocket, reconnectMinMs = 500, reconnectMaxMs = 30000, handshakeTimeoutMs = 10000, requestTimeoutMs = 120000, maxInFlight = 8, collaborationExecutor, clockTransport: suppliedClockTransport } = {}) {
@@ -85,15 +86,17 @@ export function startConnector({ hubOrigin, deviceId, deviceToken, bridgePort = 
   }
   async function collaborate(request) {
     try {
-      let status = 200, value;
+      let status = 200, value, query;
       try {
         if (!collaborationExecutor) throw Object.assign(new Error('Computer collaboration is disabled.'), { code: 'COLLABORATION_UNAVAILABLE', status: 403 });
-        value = await collaborationExecutor({ ...request.collaboration, request: JSON.parse(Buffer.concat(request.parts).toString('utf8')) });
+        query = JSON.parse(Buffer.concat(request.parts).toString('utf8'));
+        value = await collaborationExecutor({ ...request.collaboration, request: query });
       } catch (error) { status = error.status || 503; value = { code: error.code || 'COLLABORATION_UNAVAILABLE', error: error.message }; }
       if (request.cancelled) return;
-      const bytes = Buffer.from(JSON.stringify(value));
+      const chunk = status === 200 && query?.operation === 'file' && query.kind === FILE_CHUNK_KIND && value?.version;
+      const bytes = chunk ? encodeFileChunk(value) : Buffer.from(JSON.stringify(value));
       if (bytes.length > 2 * 1024 * 1024) throw new Error('Collaboration result too large');
-      control(request.ws, { type: 'response', id: request.id, status, headers: { 'content-type': 'application/json', 'content-length': String(bytes.length) } });
+      control(request.ws, { type: 'response', id: request.id, status, headers: { 'content-type': chunk ? FILE_CHUNK_TYPE : 'application/json', 'content-length': String(bytes.length) } });
       for (let offset = 0; offset < bytes.length; offset += FRAME_BYTES) {
         if (request.cancelled) return;
         const ack = new Promise(resolve => { request.downloadAck = resolve; });

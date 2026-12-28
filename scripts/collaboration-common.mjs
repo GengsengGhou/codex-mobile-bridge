@@ -5,6 +5,31 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// A base64-encoded local part and its metadata must fit the 2 MiB bridge response.
+export const FILE_CHUNK_BYTES = 1024 * 1024;
+export const COLLABORATION_FILE_LIMIT = 1024 * FILE_CHUNK_BYTES;
+export const FILE_CHUNK_KIND = 'file-chunks-v1';
+export const FILE_CHUNK_TYPE = 'application/vnd.codex-mobile.file-chunk';
+
+// The Hub forwards opaque bytes. Keep the JSON envelope small and send the
+// actual file bytes without base64 expansion over both Internet links.
+export function encodeFileChunk({ bytes, ...metadata }) {
+  const header = Buffer.from(JSON.stringify(metadata));
+  const payload = Buffer.from(bytes, 'base64');
+  if (header.length > 65536 || payload.length > FILE_CHUNK_BYTES) fail('RESULT_TOO_LARGE', 413);
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32BE(header.length);
+  return Buffer.concat([prefix, header, payload]);
+}
+export function parseFileChunk(buffer) {
+  const length = buffer.length >= 4 ? buffer.readUInt32BE() : 0;
+  if (!length || length > 65536 || 4 + length > buffer.length || buffer.length - 4 - length > FILE_CHUNK_BYTES) fail('FILE_PROTOCOL_ERROR', 502);
+  let metadata;
+  try { metadata = JSON.parse(buffer.toString('utf8', 4, 4 + length)); }
+  catch { fail('FILE_PROTOCOL_ERROR', 502); }
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || !metadata.version) fail('FILE_PROTOCOL_ERROR', 502);
+  return { ...metadata, bytes: buffer.subarray(4 + length) };
+}
 export class CollaborationError extends Error {
   constructor(code, status = 403, message = code) { super(message); this.code = code; this.status = status; }
 }
@@ -30,14 +55,14 @@ export async function reservePrivate(path, value) {
   catch (e) { if (e.code === 'EEXIST') return false; throw e; }
   finally { await handle?.close(); await rm(temporary, { force: true }).catch(() => {}); }
 }
-export async function withCollaborationLock(path, operation) {
+export async function withCollaborationLock(path, operation, { tryOnly = false } = {}) {
   if (process.platform !== 'win32') {
     // The product UI is Windows-only; native cross-process mutexes are used on Windows.
     const lock = path + '.lock'; await mkdir(dirname(lock), { recursive: true });
     await mkdir(lock); try { return await operation(); } finally { await rm(lock, { recursive: true, force: true }); }
   }
   const identity = createHash('sha256').update(resolve(path).toLowerCase()).digest('hex').slice(0, 32);
-  const source = `$ErrorActionPreference='Stop'; $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $mutex=[Threading.Mutex]::new($false,('Local\\CodexMobileCollaboration-${identity}-'+$sid)); $held=$false; try { try { $held=$mutex.WaitOne(10000) } catch [Threading.AbandonedMutexException] { $held=$true }; if(-not $held){throw 'Collaboration settings busy'}; [Console]::Out.WriteLine('locked'); [Console]::Out.Flush(); [Console]::In.ReadLine()|Out-Null } finally { if($held){$mutex.ReleaseMutex()}; $mutex.Dispose() }`;
+  const source = `$ErrorActionPreference='Stop'; $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $mutex=[Threading.Mutex]::new($false,('Local\\CodexMobileCollaboration-${identity}-'+$sid)); $held=$false; try { try { $held=$mutex.WaitOne(${tryOnly ? 0 : 10000}) } catch [Threading.AbandonedMutexException] { $held=$true }; if(-not $held){throw 'Collaboration settings busy'}; [Console]::Out.WriteLine('locked'); [Console]::Out.Flush(); [Console]::In.ReadLine()|Out-Null } finally { if($held){$mutex.ReleaseMutex()}; $mutex.Dispose() }`;
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   child.stdin.on('error', () => {});
   const lines = createInterface({ input: child.stdout });

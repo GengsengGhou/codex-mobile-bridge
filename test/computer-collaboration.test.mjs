@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile, symlink, rm, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, appendFile, symlink, rm, readdir, open, truncate, link } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { PassThrough } from 'node:stream';
+import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import TOML from '@iarna/toml';
@@ -15,9 +18,10 @@ import { CreationStore } from '../src/creation-store.mjs';
 import { DeliveryStore } from '../src/delivery-store.mjs';
 import { createCollaborationExecutor } from '../scripts/collaboration-executor.mjs';
 import { createCollaborationClient, hubCollaboration } from '../scripts/collaboration-client.mjs';
+import { serveMcp } from '../scripts/collaboration-mcp.mjs';
 import { collaborationSettings } from '../scripts/collaboration-settings.mjs';
 import { registerCollaboration, collaborationServerName } from '../scripts/collaboration-registration.mjs';
-import { localBridge, readPrivate, writePrivate, withCollaborationLock } from '../scripts/collaboration-common.mjs';
+import { localBridge, readPrivate, writePrivate, withCollaborationLock, FILE_CHUNK_TYPE, parseFileChunk, encodeFileChunk } from '../scripts/collaboration-common.mjs';
 import { disableCollaborationForUninstall } from '../scripts/collaboration-lifecycle.mjs';
 const base = fileURLToPath(new URL('../work/computer-collaboration/', import.meta.url));
 const checks = [];
@@ -141,6 +145,271 @@ test('real Hub + dual connectors + MCP stdio: authorized native tasks, durable r
   await assert.rejects(clientA.call(B.config.deviceId, send), e => e.code === 'COLLABORATION_CONTROL_DISABLED'); assert.equal(B.counts.sends, beforeSends);
   checks.push({ name: 'dual Hub+connector+native fixture+MCP stdio', passed: true, artifactRoot: f.root, createsOnB: B.counts.creates, sendsOnB: B.counts.sends, stopsOnB: B.counts.stops, verified: ['bidirectional authorization', 'durable deduplication', 'run identity', 'bounded wait', 'needs-attention', 'no approval route', 'source spoof denial', 'cross-account denial', 'path/junction denial', 'fixed private downloads', 'immediate allowlist revoke', 'cwd ownership', 're-pair binding invalidation', 'off switch'] }); await evidence();
 });
+test('MCP downloads a multi-part file through the Hub, polls one transfer and verifies the complete file', async t => {
+  const { A, B, hub, root } = await dual(t);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fullSize = process.env.BRIDGE_TEST_GIB_DOWNLOAD === '1';
+  assert.equal(hub.relay.fileBandwidth.bytesPerSecond, 10 * 1024 * 1024);
+  if (!fullSize) hub.relay.fileBandwidth.bytesPerSecond = 100 * 1024 * 1024;
+  const block = Buffer.alloc(1024 * 1024, 0x41);
+  const source = resolve(B.project.path, '统计结果.csv');
+  const expected = createHash('sha256');
+  const file = await open(source, 'wx');
+  try {
+    for (let index = 0; index < (fullSize ? 1024 : 3); index++) {
+      block.writeUInt32LE(index);
+      expected.update(block);
+      await file.writeFile(block);
+    }
+    if (!fullSize) { expected.update('tail'); await file.writeFile('tail'); }
+  } finally { await file.close(); }
+  const args = { deviceId: B.config.deviceId, threadId: B.first, path: '统计结果.csv' };
+  const downloadId = randomUUID();
+  const cut = (fullSize ? 512 : 1) * block.length;
+  const moduleUrl = new URL('../scripts/collaboration-client.mjs', import.meta.url).href;
+  // Terminate while requesting the next part. Bypass cleanup and lose all JS
+  // state including the open file and mutex owner, as in an abrupt MCP exit.
+  const interrupted = await runChild(`
+    import { createCollaborationClient } from ${JSON.stringify(moduleUrl)};
+    const client = createCollaborationClient({ root: ${JSON.stringify(A.root)}, fetchImpl: async (url, options) => {
+      const { cursor } = JSON.parse(options.body);
+      if (cursor?.startsWith('${cut}:')) {
+        process.stdout.write(JSON.stringify({ cursor }), () => process.exit(0));
+        return new Promise(() => {});
+      }
+      return fetch(url, options);
+    } });
+    await client.download('${args.deviceId}', '${args.threadId}', ${JSON.stringify(args.path)}, { transferId: '${downloadId}' });
+  `);
+  t.diagnostic('Interrupted after ' + cut + ' bytes, restarting in a new MCP');
+  const input = new PassThrough(), output = new PassThrough();
+  const replies = createInterface({ input: output })[Symbol.asyncIterator]();
+  const cursors = [];
+  serveMcp({ root: A.root, input, output, downloadWaitMs: fullSize ? 15000 : 25,
+    fetchImpl: async (url, options) => {
+      cursors.push(JSON.parse(options.body).cursor);
+      return fetch(url, options);
+    },
+  });
+  t.after(() => { input.end(); output.end(); });
+  let id = 0;
+  const call = async parameters => {
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name: 'collaboration_download', arguments: parameters } }) + '\n');
+    const reply = JSON.parse((await replies.next()).value);
+    assert.equal(reply.id, id);
+    return JSON.parse(reply.result.content[0].text);
+  };
+  let result = await call({ ...args, downloadId });
+  assert.equal(result.state, 'downloading', JSON.stringify(result));
+  assert.equal((await call({ ...args, downloadId, path: 'other.csv' })).code, 'DOWNLOAD_NOT_FOUND');
+  while (result.state === 'downloading') {
+    assert.equal(result.downloadId, downloadId);
+    if (fullSize) t.diagnostic(`downloaded ${result.received} bytes`);
+    result = await call({ ...args, downloadId });
+  }
+  assert.equal(result.size, fullSize ? 1024 ** 3 : 3 * 1024 ** 2 + 4, JSON.stringify(result));
+  assert.equal(cursors[0], interrupted.cursor);
+  assert.equal(cursors.length, fullSize ? 512 : 3);
+  assert.deepEqual(await readdir(resolve(A.root, '.local/collaboration-partial')), []);
+  assert.equal(result.sha256, expected.digest('hex'));
+  const actual = createHash('sha256');
+  for await (const bytes of createReadStream(result.localPath)) actual.update(bytes);
+  assert.equal(actual.digest('hex'), result.sha256);
+  assert.equal((await readdir(resolve(A.root, '.local/collaboration-downloads'))).length, 1);
+  if (fullSize) {
+    await truncate(source, 1024 ** 3 + 1);
+    await assert.rejects(createCollaborationClient({ root: A.root }).download(args.deviceId, args.threadId, args.path), { code: 'FILE_TOO_LARGE' });
+    t.diagnostic('1 GiB SHA-256 verified on disk, 1 GiB + 1 byte rejected');
+  }
+});
+
+test('file parts reject changed files, lost permissions, invalid offsets and corrupt checksums without publishing partial downloads', async t => {
+  const { A, B, hub, root } = await dual(t);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  hub.relay.fileBandwidth.bytesPerSecond = 100 * 1024 * 1024;
+  const device = B.config.deviceId, id = B.first, path = 'report.pdf';
+  const source = resolve(B.project.path, path);
+  const directory = resolve(A.root, '.local/collaboration-downloads');
+  const data = Buffer.alloc(1024 * 1024 + 17, 42);
+  await writeFile(source, data);
+  const client = createCollaborationClient({ root: A.root });
+  await assert.rejects(client.call(device, { operation: 'file', threadId: id, path }), { code: 'FILE_TOO_LARGE' });
+  await assert.rejects(client.call(device, { operation: 'file', kind: 'file-chunks-v1', threadId: id, path, cursor: '1:' + '0'.repeat(64) }), { code: 'INVALID_CURSOR' });
+  await assert.rejects(localBridge(B.config, `/api/threads/${id}/file?path=report.pdf&mode=collaboration-chunk`), { code: 'COLLABORATION_NOT_AUTHORIZED' });
+  await writeFile(resolve(B.project.path, 'private.key'), 'secret');
+  await assert.rejects(client.download(device, id, 'private.key'), { code: 'FILE_FORBIDDEN' });
+  await writeFile(resolve(B.project.path, 'archive.zip'), data);
+  await assert.rejects(client.download(device, id, 'archive.zip'), { code: 'FILE_NOT_AUTHORIZED' });
+  const policyPath = resolve(B.root, '.local/computer-collaboration.json');
+  const policy = await readPrivate(policyPath);
+  for (const [error, change] of [
+    ['FILE_CHANGED', () => writeFile(source, Buffer.alloc(data.length, 23))],
+    ['COLLABORATION_NOT_AUTHORIZED', () => writePrivate(policyPath, { ...policy, allowedDeviceIds: [] })],
+  ]) {
+    const interrupted = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+      if (JSON.parse(options.body).cursor) await change();
+      return fetch(url, options);
+    } });
+    await assert.rejects(interrupted.download(device, id, path), { code: error });
+    assert.deepEqual(await readdir(directory), []);
+  }
+  await writePrivate(policyPath, policy);
+  for (const field of ['offset', 'version', 'chunkSha256', 'sha256']) {
+    const corrupt = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+      const response = await fetch(url, options);
+      if (!JSON.parse(options.body).cursor) return response;
+      assert.equal(response.headers.get('content-type'), FILE_CHUNK_TYPE);
+      const part = parseFileChunk(Buffer.from(await response.arrayBuffer()));
+      const body = encodeFileChunk({ ...part, bytes: part.bytes.toString('base64'), [field]: field === 'offset' ? 0 : '0'.repeat(64) });
+      return new Response(body, { headers: { 'content-type': FILE_CHUNK_TYPE } });
+    } });
+    await assert.rejects(corrupt.download(device, id, path), { code: 'FILE_PROTOCOL_ERROR' });
+    assert.deepEqual(await readdir(directory), []);
+  }
+  const controller = new AbortController();
+  await assert.rejects(client.download(device, id, path, {
+    signal: controller.signal, onProgress: () => controller.abort(),
+  }));
+  assert.deepEqual(await readdir(directory), []);
+  const positions = [];
+  const reconnect = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+    const { cursor } = JSON.parse(options.body);
+    positions.push(cursor);
+    if (positions.length === 1) throw Object.assign(new Error('connection interrupted'), { code: 'ECONNRESET' });
+    return fetch(url, options);
+  } });
+  const file = await reconnect.download(device, id, path);
+  assert.equal(positions.length, 2);
+  assert.match(positions[0], /^1048576:/);
+  assert.equal(positions[1], positions[0]);
+  assert.deepEqual(await readFile(file.localPath), await readFile(source));
+});
+
+test('interrupted downloads resume only verified local data with the original identity and live grants', async t => {
+  const { A, B, root } = await dual(t);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const device = B.config.deviceId, thread = B.first, path = 'progress.txt';
+  const partial = resolve(A.root, '.local/collaboration-partial');
+  const directory = resolve(A.root, '.local/collaboration-downloads');
+  const source = resolve(B.project.path, path);
+  const data = Buffer.alloc(1024 * 1024 + 100, 7);
+  await writeFile(source, data);
+  const config = resolve(A.root, '.local/hub-connector.json');
+  const policy = resolve(B.root, '.local/computer-collaboration.json');
+  const client = createCollaborationClient({ root: A.root });
+  const downloadId = randomUUID();
+  async function interrupt() {
+    const interrupted = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+      if (JSON.parse(options.body).cursor) throw Object.assign(new Error('offline'), { code: 'ENETUNREACH' });
+      return fetch(url, options);
+    } });
+    await assert.rejects(interrupted.download(device, thread, path, { transferId: downloadId }), { code: 'COLLABORATION_NETWORK_UNREACHABLE' });
+    assert.deepEqual(await readdir(directory), []);
+    const files = await readdir(partial);
+    const record = await readPrivate(resolve(partial, files.find(name => name.endsWith('.json'))));
+    assert.equal(record.received, 1024 * 1024);
+    assert.equal(record.id, downloadId);
+    assert.ok(!JSON.stringify(record).includes(A.config.deviceToken));
+    return resolve(partial, files.find(name => name.endsWith('.part')));
+  }
+
+  let part = await interrupt();
+  await assert.rejects(client.download(device, thread, path, { downloadId: randomUUID() }), { code: 'DOWNLOAD_NOT_FOUND' });
+  await assert.rejects(client.download(device, randomUUID(), path, { downloadId }), { code: 'DOWNLOAD_NOT_FOUND' });
+  await writePrivate(config, { ...A.config, deviceToken: 'z'.repeat(43) });
+  await assert.rejects(client.download(device, thread, path, { downloadId }), { code: 'DOWNLOAD_NOT_FOUND' });
+  await writePrivate(config, A.config);
+  // A hard link must never let a partial write modify an unrelated file.
+  const other = resolve(root, 'protected');
+  await link(part, other);
+  await assert.rejects(client.download(device, thread, path), { code: 'DOWNLOAD_DIRECTORY_UNSAFE' });
+  assert.deepEqual(await readFile(other), data.subarray(0, 1024 * 1024));
+  await rm(other);
+  await writeFile(part, Buffer.alloc(1024 * 1024, 3));
+  await assert.rejects(client.download(device, thread, path), { code: 'DOWNLOAD_CHECKPOINT_INVALID' });
+  assert.deepEqual(await readdir(partial), []);
+
+  await interrupt();
+  await writeFile(source, Buffer.alloc(data.length, 5));
+  await assert.rejects(client.download(device, thread, path, { downloadId }), { code: 'FILE_CHANGED' });
+  assert.deepEqual(await readdir(partial), []);
+  await writeFile(source, data);
+  await interrupt();
+  const granted = await readPrivate(policy);
+  await writePrivate(policy, { ...granted, allowedDeviceIds: [] });
+  await assert.rejects(client.download(device, thread, path), { code: 'COLLABORATION_NOT_AUTHORIZED' });
+  assert.deepEqual(await readdir(partial), []);
+  await writePrivate(policy, granted);
+
+  const control = resolve(A.root, '.local/connector-control.json');
+  const pausing = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+    if (JSON.parse(options.body).cursor) {
+      await writePrivate(control, { version: 2, paused: true, pauseScope: 'persistent', pausedSession: null, autoStart: false,
+        autoStartSelected: true, startupPending: false, bootstrapPending: false, revision: 'fixture', settingsRevision: 'fixture', disconnectVerified: true });
+    }
+    return fetch(url, options);
+  } });
+  await assert.rejects(pausing.download(device, thread, path), { code: 'COLLABORATION_CONNECTOR_PAUSED' });
+  await rm(control);
+  part = resolve(partial, (await readdir(partial)).find(name => name.endsWith('.part')));
+  await appendFile(part, 'uncommitted');
+  const positions = [];
+  const restored = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+    positions.push(JSON.parse(options.body).cursor);
+    return fetch(url, options);
+  } });
+  const result = await restored.download(device, thread, path);
+  assert.equal(positions.length, 1);
+  assert.match(positions[0], /^1048576:/);
+  assert.deepEqual(await readFile(result.localPath), data);
+  assert.deepEqual(await readdir(partial), []);
+  // Simulate an exit after the final rename but before metadata cleanup.
+  await writePrivate(part.replace(/\.part$/, '.json'), { id: downloadId });
+  await assert.rejects(client.download(device, thread, path, { downloadId }), { code: 'DOWNLOAD_NOT_FOUND' });
+  assert.deepEqual(await readdir(partial), []);
+  assert.deepEqual(await readFile(result.localPath), data);
+});
+
+test('concurrent MCP processes cannot both write the same partial file', async t => {
+  const { A, B, root } = await dual(t);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const device = B.config.deviceId, thread = B.first, path = 'concurrent.csv';
+  await writeFile(resolve(B.project.path, path), Buffer.alloc(1024 * 1024 + 2, 1));
+  const moduleUrl = new URL('../scripts/collaboration-client.mjs', import.meta.url).href;
+  const second = `import {createCollaborationClient} from ${JSON.stringify(moduleUrl)};
+    const client = createCollaborationClient({root: ${JSON.stringify(A.root)}});
+    try { await client.download('${device}', '${thread}', '${path}'); }
+    catch (error) { console.log(JSON.stringify(error.code)); }`;
+  let other;
+  const client = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+    if (JSON.parse(options.body).cursor) other = await runChild(second);
+    return fetch(url, options);
+  } });
+  const result = await client.download(device, thread, path);
+  assert.equal(other, 'DOWNLOAD_BUSY');
+  assert.equal(result.size, 1024 * 1024 + 2);
+  assert.deepEqual(await readdir(resolve(A.root, '.local/collaboration-partial')), []);
+});
+
+test('file download interoperates with legacy single-file requests and replies, including empty files', async t => {
+  const { A, B, root } = await dual(t);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const device = B.config.deviceId, id = B.first;
+  const client = createCollaborationClient({ root: A.root });
+  const legacyPeer = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+    const query = JSON.parse(options.body);
+    delete query.kind;
+    return fetch(url, { ...options, body: JSON.stringify(query) });
+  } });
+  for (const data of [Buffer.alloc(0), Buffer.alloc(1024 * 1024, 17)]) {
+    await writeFile(resolve(B.project.path, 'file.txt'), data);
+    for (const caller of [client, legacyPeer]) {
+      const result = await caller.download(device, id, 'file.txt');
+      assert.deepEqual(await readFile(result.localPath), data);
+    }
+  }
+});
+
 test('many chats use bounded metadata without hydrating huge histories; stale entries are skipped', async t => {
   const { A, B } = await dual(t), client = createCollaborationClient({ root: A.root });
   for (let i = 0; i < 100; i++) { const id = randomUUID(); B.threads.set(id, { ...B.threads.get(B.first), id }); }

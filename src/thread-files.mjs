@@ -1,7 +1,9 @@
 import { lstat, stat as fileStat, realpath, opendir, open } from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { BridgeError } from './desktop.mjs';
+import { FILE_CHUNK_BYTES, COLLABORATION_FILE_LIMIT } from '../scripts/collaboration-common.mjs';
 
 const MiB = 1024 * 1024;
 const denied = /^(?:\..*|node_modules|credentials(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|p12|pfx|keystore))$/i;
@@ -19,6 +21,9 @@ function metadata(target, stat) {
 }
 async function targetFor(bridge, id, input = '') {
   const { thread } = await bridge.read(id, undefined, { turnLimit: 1 });
+  return targetInThread(thread, id, input);
+}
+async function targetInThread(thread, id, input) {
   if (thread?.id !== id || thread.kind !== 'codex' || (thread.hostId && thread.hostId !== 'local') || typeof thread.cwd !== 'string' || !path.isAbsolute(thread.cwd)) fail('此会话没有可访问的本机工作目录', 'FILES_UNAVAILABLE');
   const root = path.resolve(thread.cwd);
   if (root === path.parse(root).root || /^\\\\/.test(root)) fail('工作目录不允许访问', 'FILES_UNAVAILABLE');
@@ -48,6 +53,64 @@ async function targetFor(bridge, id, input = '') {
     fail('文件无法访问');
   }
 }
+function fileVersion(target, stat) {
+  // Keep file identity private. Nanosecond change times also detect same-size edits.
+  return createHash('sha256').update(JSON.stringify([
+    target.canonical, String(stat.dev), String(stat.ino), String(stat.size),
+    String(stat.mtimeNs), String(stat.ctimeNs),
+  ])).digest('hex');
+}
+
+export async function readCollaborationFileChunk(thread, id, input, cursor) {
+  const changed = () => fail('文件已改变，请重新下载。', 'FILE_CHANGED', 409);
+  const target = await targetInThread(thread, id, input);
+  if (target.relative !== input || !target.stat.isFile() || !kind(target.absolute)) {
+    fail('电脑协作只支持授权目录中的文本、图片和 PDF。', 'FILE_NOT_AUTHORIZED');
+  }
+  if (target.stat.size > COLLABORATION_FILE_LIMIT) fail('电脑协作单个文件上限为 1 GiB。', 'FILE_TOO_LARGE', 413);
+  const handle = await open(target.canonical, 'r');
+  try {
+    const stat = await handle.stat({ bigint: true });
+    const size = Number(stat.size);
+    if (!stat.isFile() || size !== target.stat.size || size > COLLABORATION_FILE_LIMIT) changed();
+    const version = fileVersion(target, stat);
+    let offset = 0;
+    if (cursor !== null) {
+      const match = /^([1-9]\d{0,9}):([a-f0-9]{64})$/.exec(cursor);
+      if (!match || Number(match[1]) % FILE_CHUNK_BYTES) fail('无效的文件分块位置。', 'INVALID_CURSOR', 400);
+      if (match[2] !== version) changed();
+      offset = Number(match[1]);
+      if (offset >= size) fail('无效的文件分块位置。', 'INVALID_CURSOR', 400);
+    }
+    const bytes = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, size - offset));
+    let filled = 0;
+    while (filled < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, offset + filled);
+      if (!bytesRead) changed();
+      filled += bytesRead;
+    }
+    const chunkSha256 = createHash('sha256').update(bytes).digest('hex');
+    let sha256;
+    if (offset + bytes.length === size) {
+      // Only the final request needs a whole-file pass. No transfer state is kept on the Hub or sender.
+      sha256 = chunkSha256;
+      if (offset) {
+        const hash = createHash('sha256');
+        const stream = handle.createReadStream({ start: 0, end: size - 1, autoClose: false });
+        for await (const part of stream) hash.update(part);
+        sha256 = hash.digest('hex');
+      }
+    }
+    const current = await targetInThread(thread, id, input);
+    const currentStat = await fileStat(current.canonical, { bigint: true });
+    // Windows path stats may report dev=0, while descriptors report the volume ID.
+    if (current.canonical !== target.canonical || currentStat.ino !== stat.ino ||
+        (process.platform !== 'win32' && currentStat.dev !== stat.dev) ||
+        fileVersion(target, await handle.stat({ bigint: true })) !== version) changed();
+    return { threadId: id, path: input, size, offset, version, chunkSha256, sha256, bytes: bytes.toString('base64') };
+  } finally { await handle.close(); }
+}
+
 export async function listThreadFiles(bridge, id, input) {
   const target = await targetFor(bridge, id, input);
   if (!target.stat.isDirectory()) fail('路径不是目录', 'INVALID_REQUEST', 400);

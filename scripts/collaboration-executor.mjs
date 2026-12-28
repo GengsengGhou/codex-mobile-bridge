@@ -1,7 +1,7 @@
 import { realpath, lstat, access } from 'node:fs/promises';
 import { resolve, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { effectivePolicy, readPrivate, reservePrivate, localBridge, validRoot, UUID, fail, definitiveRejection } from './collaboration-common.mjs';
+import { effectivePolicy, readPrivate, reservePrivate, localBridge, validRoot, UUID, fail, definitiveRejection, FILE_CHUNK_BYTES, FILE_CHUNK_KIND } from './collaboration-common.mjs';
 
 const operations = new Set(['capabilities', 'projects', 'threads', 'read', 'status', 'create', 'send', 'receipt', 'stop', 'files', 'file']);
 const fields = ['operation', 'projectId', 'threadId', 'operationId', 'prompt', 'title', 'cursor', 'turnId', 'turnLimit', 'path', 'kind'];
@@ -65,7 +65,7 @@ export function createCollaborationExecutor({ root, config, configPath = resolve
     if (!UUID.test(sourceDeviceId || '') || targetDeviceId !== config.deviceId || !request || Object.keys(request).some(k => !fields.includes(k)) || !operations.has(request.operation)) fail('INVALID_COLLABORATION_REQUEST', 400);
     await policy(sourceDeviceId);
     const q = request, source = sourceDeviceId;
-    if (q.operation === 'capabilities') return { version: 1, deviceId: config.deviceId, operations: [...operations] };
+    if (q.operation === 'capabilities') return { version: 1, deviceId: config.deviceId, operations: [...operations], fileTransfer: FILE_CHUNK_KIND };
     if (q.operation === 'projects') return { projects: await projects(source) };
     if (q.operation === 'receipt') return serialized(() => lookup(source, q.operationId));
     if (q.operation === 'threads') {
@@ -102,6 +102,21 @@ export function createCollaborationExecutor({ root, config, configPath = resolve
       } catch (e) { return { state: 'unknown', operationId: q.operationId, code: 'DELIVERY_UNKNOWN', reason: e.code || 'POSTFLIGHT_FAILED', message: 'The desktop operation was dispatched, but its current authorization/result cannot be confirmed. Query receipt after restoring authorized access; never replay.' }; }
       return { state: q.operation === 'create' ? 'created' : 'accepted', operationId: q.operationId, receipt: result };
     });
+    if (q.operation === 'files' || q.operation === 'file') {
+      if (!UUID.test(q.threadId || '')) fail('INVALID_THREAD', 400);
+      if (typeof q.path !== 'string' || q.path.length > 4096 || q.path.includes('\\') || q.path.includes(':') || q.path.startsWith('/') || q.path.split('/').some(s => s === '..' || s.startsWith('.')) || /[\x00-\x1f]/.test(q.path)) fail('FILE_NOT_AUTHORIZED');
+      if (q.operation === 'file' && q.kind === FILE_CHUNK_KIND) {
+        // The local bridge checks the live thread and project both before and after each part.
+        const params = new URLSearchParams({ path: q.path, mode: 'collaboration-chunk' });
+        if (q.cursor !== undefined) {
+          if (typeof q.cursor !== 'string' || q.cursor.length > 80) fail('INVALID_CURSOR', 400);
+          params.set('cursor', q.cursor);
+        }
+        const part = await bridge(source, `/api/threads/${q.threadId}/file?${params}`, undefined, { timeoutMs: 90000 });
+        await policy(source);
+        return part;
+      }
+    }
     const { result } = await thread(source, q.threadId);
     let output;
     if (q.operation === 'read') {
@@ -125,14 +140,14 @@ export function createCollaborationExecutor({ root, config, configPath = resolve
           ...(control.statusOnly ? { statusOnly: true } : {}), ...(control.code ? { code: control.code } : {}) };
       }
     } else {
-      if (typeof q.path !== 'string' || q.path.length > 4096 || q.path.includes('\\') || q.path.includes(':') || q.path.startsWith('/') || q.path.split('/').some(s => s === '..' || s.startsWith('.')) || /[\x00-\x1f]/.test(q.path)) fail('FILE_NOT_AUTHORIZED');
       if (q.operation === 'files') output = await bridge(source, `/api/threads/${q.threadId}/files?path=${encodeURIComponent(q.path)}`);
       else {
         const path = `/api/threads/${q.threadId}/file?path=${encodeURIComponent(q.path)}`;
         const info = await bridge(source, path);
-        if (!['text', 'image', 'pdf'].includes(info.previewKind) || info.size > 1024 * 1024 || info.path !== q.path) fail('FILE_NOT_AUTHORIZED');
+        if (!['text', 'image', 'pdf'].includes(info.previewKind) || info.path !== q.path) fail('FILE_NOT_AUTHORIZED');
+        if (info.size > FILE_CHUNK_BYTES) fail('FILE_TOO_LARGE', 413, '请更新发起下载的电脑连接器，以支持最大 1 GiB 的文件。');
         await thread(source, q.threadId); await policy(source);
-        const bytes = await bridge(source, path + '&mode=download', undefined, { binary: true, maxBytes: 1024 * 1024 });
+        const bytes = await bridge(source, path + '&mode=download', undefined, { binary: true, maxBytes: FILE_CHUNK_BYTES });
         if (bytes.length !== info.size) fail('FILE_CHANGED', 409);
         output = { threadId: q.threadId, path: info.path, name: info.name, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.toString('base64') };
       }

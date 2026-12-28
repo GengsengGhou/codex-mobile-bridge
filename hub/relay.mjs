@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { allowedBridgeRequest, control, binary, decode, FRAME_BYTES, UPLOAD_LIMIT, DOWNLOAD_LIMIT, selectHeaders, REQUEST_HEADERS, RESPONSE_HEADERS, HubTransportError } from './protocol.mjs';
-import { RelayBandwidth } from './resources.mjs';
+import { FILE_BYTES_PER_SECOND, RelayBandwidth } from './resources.mjs';
 
 export class HubRelay {
-  constructor({ validateRequest = () => true, requestTimeoutMs = 120000, maxInFlight = 8, heartbeatMs = 30000, maxGlobalInFlight = 24, maxUserInFlight = 8, maxDevices = 64, maxUserDevices = 10, bytesPerSecond = 4 * 1024 * 1024 } = {}) {
+  constructor({ validateRequest = () => true, requestTimeoutMs = 120000, maxInFlight = 8, heartbeatMs = 30000, maxGlobalInFlight = 24, maxUserInFlight = 8, maxDevices = 64, maxUserDevices = 10,
+    bytesPerSecond, fileBytesPerSecond = FILE_BYTES_PER_SECOND, aggregateBandwidth = bytesPerSecond !== undefined } = {}) {
     this.validateRequest = validateRequest; this.requestTimeoutMs = requestTimeoutMs; this.maxInFlight = maxInFlight; this.heartbeatMs = heartbeatMs; this.devices = new Map();
     this.maxGlobalInFlight = maxGlobalInFlight; this.maxUserInFlight = maxUserInFlight; this.maxDevices = maxDevices; this.maxUserDevices = maxUserDevices;
     this.active = 0; this.userRequests = new Map(); this.bandwidth = new RelayBandwidth({ bytesPerSecond });
+    // An explicit legacy quota covers all traffic, even when it exceeds the file cap.
+    this.aggregateBandwidth = aggregateBandwidth;
+    this.fileBandwidth = aggregateBandwidth && bytesPerSecond <= fileBytesPerSecond
+      ? this.bandwidth : new RelayBandwidth({ bytesPerSecond: fileBytesPerSecond });
   }
   status(deviceId) { return this.devices.get(deviceId)?.ws.readyState === 1; }
   checkConnection(deviceId, userId) {
@@ -58,7 +63,11 @@ export class HubRelay {
           const ack = () => { if (connection.requests.has(request.id)) { request.downloadPending = false; try { control(ws, { type: 'ack', id: request.id, direction: 'download' }); } catch { fence(); } } };
           void (async () => {
             try {
-              await this.bandwidth.wait(message.bytes.length, request.abort.signal);
+              const bandwidth = request.context.fileDownload ? this.fileBandwidth : this.bandwidth;
+              await bandwidth.wait(message.bytes.length, request.abort.signal);
+              if (this.aggregateBandwidth && bandwidth !== this.bandwidth) {
+                await this.bandwidth.wait(message.bytes.length, request.abort.signal);
+              }
               if (!connection.requests.has(request.id)) return;
               if (!this.validateRequest(request.context) || !validateDevice()) { request.fail(this.revoked(request)); return; }
               if (request.res.write(message.bytes)) ack(); else request.res.once('drain', ack);

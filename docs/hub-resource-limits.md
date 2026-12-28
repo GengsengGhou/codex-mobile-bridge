@@ -20,7 +20,8 @@ credentials or individual requests. The desktop remains the content source.
 | `HUB_MAX_USERS` | 256 | New-account admission; existing users survive |
 | `HUB_DEVICE_RECORDS` | 4096 | All active plus retained revoked device rows |
 | `HUB_REVOKED_DEVICE_RETENTION_DAYS` | 7 | Days of revoked-device metadata retained |
-| `HUB_RELAY_BYTES_PER_SECOND` | 4194304 | Aggregate upload plus download payload bytes/sec |
+| `HUB_RELAY_BYTES_PER_SECOND` | 4194304 | Ordinary relay payload bytes/sec by default. An explicit value limits **all** relay traffic combined. |
+| `HUB_FILE_BYTES_PER_SECOND` | 10485760 | Shared PC collaboration chunked download responses, 65536–10485760 bytes/sec |
 
 Set these public, nonsecret values in the service environment or Compose
 environment to adjust them. Invalid or out-of-range values stop startup. These
@@ -30,16 +31,24 @@ attempt limits. Request admission returns 503 while saturated; it never queues
 whole requests or replays writes. Replacing a connector settles its old requests
 and preserves the shared account/global accounting.
 
-The bandwidth scheduler grants FIFO frame turns across uploads and downloads,
-with one initial frame burst. The next frame waits for its turn and the previous
+By default, all devices and accounts on one Hub share a 10 MiB/s FIFO for
+collaboration responses requested with `operation: "file"` and `kind: "file-chunks-v1"`.
+It counts relayed response payload bytes, excluding transport headers. Request
+bodies, commands and other responses share the separate 4 MiB/s FIFO. To
+preserve existing deployments' aggregate quotas, setting
+`HUB_RELAY_BYTES_PER_SECOND` explicitly (even to 4194304) makes file responses
+consume that budget too. The lower of the two limits then governs file traffic.
+
+Each FIFO permits one initial frame burst. The next frame waits for its turn and the previous
 frame's ACK or HTTP drain. Queued frames disappear on disconnect, expiry,
 revocation or cancellation. Auth/ownership is checked again before a delayed
 frame is forwarded. The default 24 active transfers can hold at most 24 pending
 download frames (1.5 MiB) and 24 upload frames in the scheduler's callers; normal
 HTTP/WebSocket/Node buffers are additional memory. The scheduler itself stores
-byte counts and callbacks, not body buffers. Uploads remain capped at 20 MiB,
-downloads at 100 MiB, and requests time out after two minutes. A very large
-transfer can time out when many clients share the bandwidth cap.
+byte counts and callbacks. Each relay request still has a 20 MiB upload limit,
+100 MiB download limit and two-minute timeout. Collaboration transfers up to
+1 GiB use separate requests for each 1 MiB part. The receiving computer alone
+stores resume checkpoints. The Hub never assembles the file or stores parts.
 
 ## Retention
 

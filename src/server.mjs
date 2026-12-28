@@ -11,7 +11,7 @@ import { DeliveryStore, promptHash } from './delivery-store.mjs';
 import { DesktopControl } from './desktop-control.mjs';
 import { publicPendingRequest } from './pending-requests.mjs';
 import { CreationStore } from './creation-store.mjs';
-import { listThreadFiles, serveThreadFile } from './thread-files.mjs';
+import { listThreadFiles, serveThreadFile, readCollaborationFileChunk } from './thread-files.mjs';
 import { UploadStore, UploadManager, uploadMetadata } from './uploads.mjs';
 import { createArchiveHandler } from './archives.mjs';
 import { elapsedNow } from './elapsed-time.mjs';
@@ -200,7 +200,14 @@ export function createBridgeServer({ bridge, enableSend = false, allowedSendThre
       if (fileMatch) {
         if (!UUID.test(fileMatch[1])) throw new BridgeError('无效的任务地址', 'INVALID_REQUEST', 400);
         if (req.method !== 'GET') throw new BridgeError('不支持的操作', 'METHOD_NOT_ALLOWED', 405);
-        if (req.headers['x-collaboration-source']) await collaborationCheck((await readMetadata(fileMatch[1])).thread);
+        const id = fileMatch[1];
+        const authorizedThread = async () => {
+          const { thread } = await readMetadata(id);
+          if (thread?.id !== id || thread.hostId !== 'local') throw new BridgeError('无法核对协作会话。', 'THREAD_NOT_AUTHORIZED', 403);
+          await collaborationCheck(thread);
+          return thread;
+        };
+        const sourceThread = req.headers['x-collaboration-source'] ? await authorizedThread() : null;
         const input = url.searchParams.get('path') ?? '';
         if (fileMatch[2] === 'files') json(res, 200, await listThreadFiles(bridge, fileMatch[1], input));
         else {
@@ -210,7 +217,21 @@ export function createBridgeServer({ bridge, enableSend = false, allowedSendThre
             if (thread?.id !== fileMatch[1]) throw new BridgeError('此会话没有可访问的本机工作目录', 'FILES_UNAVAILABLE', 403);
             resolved = await uploads.resolveFilePath(thread, input);
           }
-          const info = await serveThreadFile(bridge, fileMatch[1], resolved, url.searchParams.get('mode') ?? 'info', req, res);
+          const mode = url.searchParams.get('mode') ?? 'info';
+          if (mode === 'collaboration-chunk') {
+            if (!sourceThread) throw new BridgeError('需要电脑协作授权。', 'COLLABORATION_NOT_AUTHORIZED', 403);
+            if (resolved !== input && resolve(resolved) !== resolve(sourceThread.cwd, input)) {
+              throw new BridgeError('文件路径已改变。', 'FILE_NOT_AUTHORIZED', 403);
+            }
+            const chunk = await readCollaborationFileChunk(sourceThread, id, input, url.searchParams.get('cursor'));
+            const current = await authorizedThread();
+            if (current.cwd !== sourceThread.cwd || current.projectId !== sourceThread.projectId) {
+              throw new BridgeError('会话项目已改变。', 'THREAD_NOT_AUTHORIZED', 403);
+            }
+            json(res, 200, chunk);
+            return;
+          }
+          const info = await serveThreadFile(bridge, id, resolved, mode, req, res);
           if (info) json(res, 200, info);
         }
         return;

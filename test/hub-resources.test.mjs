@@ -82,6 +82,47 @@ function request() {
   return { req, res };
 }
 
+test('concurrent file responses share frame turns across devices while commands bypass the queue', async t => {
+  const relay = new HubRelay({ fileBytesPerSecond: 65536 });
+  t.after(() => relay.close());
+  const writes = [];
+  function start(device, fileDownload) {
+    const ws = new Socket();
+    relay.attach(device, ws);
+    const { req, res } = request();
+    req.method = 'POST';
+    res.writeHead = () => { res.headersSent = true; };
+    res.write = bytes => { writes.push([device, bytes.length]); return true; };
+    res.end = () => { res.writableFinished = true; };
+    const done = relay.proxy(device, req, res, '/api/collaboration', { fileDownload });
+    const { id } = JSON.parse(ws.sent[0]);
+    ws.emit('message', JSON.stringify({ v: 1, type: 'response', id, status: 200 }), false);
+    ws.emit('message', Buffer.concat([Buffer.from(id), Buffer.alloc(65536)]), true);
+    return { res, done, end: () => ws.emit('message', JSON.stringify({ v: 1, type: 'end', id, direction: 'download' }), false) };
+  }
+  let now = 0, timer;
+  relay.fileBandwidth.now = () => now;
+  relay.fileBandwidth.setTimer = (callback, delay) => { timer = { callback, delay }; return timer; };
+  relay.fileBandwidth.clearTimer = () => { timer = null; };
+  const first = start('first', true), second = start('second', true), third = start('third', true);
+  const command = start('command', false);
+  await Promise.resolve();
+  assert.deepEqual(writes, [['first', 65536], ['command', 65536]]);
+  assert.equal(relay.fileBandwidth.queue.length, 2);
+  assert.equal(timer.delay, 1000);
+  command.end(); first.end();
+  await Promise.all([command.done, first.done]);
+  now = 1000; timer.callback();
+  await Promise.resolve();
+  assert.deepEqual(writes.at(-1), ['second', 65536]);
+  second.end(); await second.done;
+  third.res.emit('close');
+  await assert.rejects(third.done, { code: 'DELIVERY_UNKNOWN' });
+  assert.equal(timer, null);
+  assert.equal(relay.fileBandwidth.queue.length, 0);
+  assert.equal(relay.active, 0);
+});
+
 test('global/account admission and connector replacement cannot bypass shared request counters', async () => {
   const relay = new HubRelay({ maxGlobalInFlight: 3, maxUserInFlight: 2, maxDevices: 3, maxUserDevices: 2 });
   try {
@@ -124,6 +165,23 @@ test('backup pruning preserves three newest rollback copies and unrelated paths'
     const alias = join(root, 'alias'); await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
     await assert.rejects(pruneBackups({ ...scope, directory: alias }), /exact configured path/);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('file responses share a dedicated 10 MiB/s budget unless an aggregate quota applies', () => {
+  const defaults = new HubRelay(hubResources({}));
+  assert.equal(defaults.bandwidth.bytesPerSecond, 4 * 1024 * 1024);
+  assert.equal(defaults.fileBandwidth.bytesPerSecond, 10 * 1024 * 1024);
+  assert.equal(defaults.aggregateBandwidth, false);
+  const shared = new HubRelay(hubResources({ HUB_RELAY_BYTES_PER_SECOND: '4194304' }));
+  assert.equal(shared.fileBandwidth, shared.bandwidth);
+  const higher = new HubRelay(hubResources({ HUB_RELAY_BYTES_PER_SECOND: '20971520' }));
+  assert.equal(higher.aggregateBandwidth, true);
+  assert.equal(higher.fileBandwidth.bytesPerSecond, 10 * 1024 * 1024);
+  const lower = new HubRelay(hubResources({ HUB_FILE_BYTES_PER_SECOND: '65536' }));
+  assert.equal(lower.fileBandwidth.bytesPerSecond, 65536);
+  for (const value of ['0', '65535', '10485761', 'NaN', '65536.5']) {
+    assert.throws(() => hubResources({ HUB_FILE_BYTES_PER_SECOND: value }), /HUB_FILE_BYTES_PER_SECOND/);
+  }
 });
 
 test('environment limits reject malformed or unsafe unbounded configuration', () => {

@@ -1,5 +1,7 @@
 import { HubTransportError } from './protocol.mjs';
 
+export const FILE_BYTES_PER_SECOND = 10 * 1024 * 1024;
+
 export function resourceLimit(env, name, fallback, min = 1, max = 1000000000) {
   if (env[name] === undefined || env[name] === '') return fallback;
   const value = Number(env[name]);
@@ -15,6 +17,8 @@ export function hubResources(env = process.env) {
     maxDevices: resourceLimit(env, 'HUB_CONNECTIONS', 64, 1, 1024),
     maxUserDevices: resourceLimit(env, 'HUB_USER_CONNECTIONS', 10, 1, 64),
     bytesPerSecond: resourceLimit(env, 'HUB_RELAY_BYTES_PER_SECOND', 4 * 1024 * 1024, 65536, 100 * 1024 * 1024),
+    aggregateBandwidth: Boolean(env.HUB_RELAY_BYTES_PER_SECOND),
+    fileBytesPerSecond: resourceLimit(env, 'HUB_FILE_BYTES_PER_SECOND', FILE_BYTES_PER_SECOND, 65536, FILE_BYTES_PER_SECOND),
     maxHttpConnections: resourceLimit(env, 'HUB_HTTP_CONNECTIONS', 128, 1, 4096),
     maxHttpRequests: resourceLimit(env, 'HUB_HTTP_REQUESTS', 64, 1, 1024),
     maxUsers: resourceLimit(env, 'HUB_MAX_USERS', 256, 1, 10000),
