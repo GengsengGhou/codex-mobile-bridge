@@ -1,5 +1,5 @@
 import { readFile, mkdir, open, rename, rm, link, access } from 'node:fs/promises';
-import { dirname, resolve, relative, isAbsolute, parse } from 'node:path';
+import { dirname, resolve, relative, isAbsolute, parse, extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -10,6 +10,16 @@ export const FILE_CHUNK_BYTES = 1024 * 1024;
 export const COLLABORATION_FILE_LIMIT = 1024 * FILE_CHUNK_BYTES;
 export const FILE_CHUNK_KIND = 'file-chunks-v1';
 export const FILE_CHUNK_TYPE = 'application/vnd.codex-mobile.file-chunk';
+
+// Additional PC-to-PC downloads are opaque files. Keep these separate from
+// preview types so neither the bridge nor the mobile UI tries to render them.
+export const DOWNLOAD_ONLY_EXTENSIONS = Object.freeze([
+  '.zip', '.rar', '.7z', '.tar', '.gz', '.tgz',
+  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.gdx', '.nc', '.nc4', '.h5', '.hdf5', '.rds', '.parquet',
+]);
+export const isDownloadOnlyFile = name => typeof name === 'string' && DOWNLOAD_ONLY_EXTENSIONS.includes(extname(name).toLowerCase());
+export const isCollaborationFileType = (name, previewKind) => ['text', 'image', 'pdf'].includes(previewKind) || isDownloadOnlyFile(name);
 
 // The Hub forwards opaque bytes. Keep the JSON envelope small and send the
 // actual file bytes without base64 expansion over both Internet links.

@@ -1,7 +1,8 @@
-import { resolve } from 'node:path';
+import { resolve, extname } from 'node:path';
 import { access } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { effectivePolicy, readPrivate, reservePrivate, UUID, fail, definitiveRejection, collaborationAuthorizationMessage, FILE_CHUNK_KIND, FILE_CHUNK_TYPE, parseFileChunk } from './collaboration-common.mjs';
+import { effectivePolicy, readPrivate, reservePrivate, UUID, fail, definitiveRejection, collaborationAuthorizationMessage,
+  FILE_CHUNK_KIND, FILE_CHUNK_TYPE, parseFileChunk, isDownloadOnlyFile } from './collaboration-common.mjs';
 import { downloadFile } from './collaboration-download.mjs';
 import { connectorMayRun } from './connector-control.mjs';
 import { collaborationNetworkError, certificateDateMessage } from './network-error.mjs';
@@ -131,6 +132,10 @@ export function createCollaborationClient({ root, fetchImpl } = {}) {
           if (!signal?.aborted && ['RESET', 'TIMEOUT'].includes(error.network?.category)) return remote(deviceId, query, options);
           if (!cursor && error.code === 'FILE_NOT_AUTHORIZED') {
             const capabilities = await remote(deviceId, { operation: 'capabilities' }, { binding, signal });
+            if (isDownloadOnlyFile(path) && (!Array.isArray(capabilities.downloadOnlyExtensions) ||
+                !capabilities.downloadOnlyExtensions.includes(extname(path).toLowerCase()))) {
+              fail('FILE_NOT_AUTHORIZED', 403, '请将存放该文件的电脑上的连接器升级到 5.1.0 或更高版本，再重试下载。');
+            }
             if (capabilities.fileTransfer !== FILE_CHUNK_KIND) {
               fail('FILE_NOT_AUTHORIZED', 403, '对方连接器只支持 1 MiB 以内的授权文本、图片和 PDF。下载更大的文件请更新对方连接器。');
             }

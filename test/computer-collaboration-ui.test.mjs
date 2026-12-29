@@ -151,14 +151,28 @@ test('fresh lists prune only missing draft identities and never select their sam
   assert.equal(ui.$('collaborationDevices').querySelector('input').checked,false);assert.match(ui.$('collaborationSummary').textContent,/所选电脑或项目已改变/);assert.equal(ui.calls.filter(call=>call.action==='save-collaboration').length,0);
 });
 
+test('registration shows a concise Chinese status and diagnostics only on transport failure', async t => {
+  const ui = mount(t); await tick();
+  ui.$('settingsButton').click();
+  const enabled = { ...initial, controlEnabled: true, registration: { status: 'ready', message: '旧提示' } };
+  ui.answer(ui.calls.at(-1), { collaboration: enabled }); await tick();
+  assert.equal(ui.$('collaborationRegistration').hidden, false);
+  assert.equal(ui.$('collaborationRegistration').textContent, '✓ MCP 已注册');
+  assert.equal(ui.$('collaborationSummary').textContent, '');
+  ui.$('refreshCollaboration').click();
+  ui.answer(ui.calls.at(-1), { collaboration: { ...enabled, registration: { status: 'error', message: 'Transport closed' } } }); await tick();
+  assert.equal(ui.$('collaborationRegistration').hidden, true);
+  assert.match(ui.$('collaborationSummary').textContent, /^Transport closed.*复制诊断信息/);
+});
+
 test('status binding changes invalidate grants immediately and discard delayed old reads', async t => {
   const ui = mount(t, 'en'); await tick();
   const origin = 'https://fixture.invalid', oldId = '11111111-1111-4111-8111-111111111111', newId = '22222222-2222-4222-8222-222222222222';
   const old = { ...initial, hubOrigin: origin, deviceId: oldId, controlEnabled: true, receiveEnabled: true, allowedDeviceIds: ['device-b'], allowedProjectRoots: ['C:/work/a'], registration: { status: 'registered' } };
   ui.send({ type: 'status', status: { paired: true, origin, deviceId: oldId } });
   ui.$('settingsButton').click(); ui.answer(ui.calls.at(-1), { collaboration: old }); await tick();
-  assert.match(ui.$('collaborationRegistration').textContent, /MCP registered.*connection unverified/);
-  assert.match(ui.$('collaborationSummary').textContent, /Transport closed/);
+  assert.equal(ui.$('collaborationRegistration').textContent, '✓ MCP registered');
+  assert.equal(ui.$('collaborationSummary').textContent, '');
   ui.$('backSettings').click(); ui.$('settingsButton').click(); const delayed = ui.calls.at(-1);
   ui.send({ type: 'status', status: { paired: true, origin, deviceId: newId } });
   const current = ui.calls.at(-1); assert.notEqual(current.id, delayed.id);
@@ -178,7 +192,7 @@ test('status binding changes invalidate grants immediately and discard delayed o
   ui.answer(save, { collaboration: enabled }); await tick();
   ui.answer(ui.calls.at(-1), { collaboration: enabled }); await tick();
   assert.match(ui.$('collaborationMessage').textContent, /settings saved.*Quit Codex completely and reopen it/);
-  assert.match(ui.$('collaborationRegistration').textContent, /MCP registered.*connection unverified/);
+  assert.equal(ui.$('collaborationRegistration').textContent, '✓ MCP registered');
 });
 
 test('an old save reply cannot restore grants or report success after another pairing', async t => {

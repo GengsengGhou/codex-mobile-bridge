@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { BridgeError } from './desktop.mjs';
-import { FILE_CHUNK_BYTES, COLLABORATION_FILE_LIMIT } from '../scripts/collaboration-common.mjs';
+import { FILE_CHUNK_BYTES, COLLABORATION_FILE_LIMIT, isCollaborationFileType } from '../scripts/collaboration-common.mjs';
 
 const MiB = 1024 * 1024;
 const denied = /^(?:\..*|node_modules|credentials(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|p12|pfx|keystore))$/i;
@@ -64,8 +64,9 @@ function fileVersion(target, stat) {
 export async function readCollaborationFileChunk(thread, id, input, cursor) {
   const changed = () => fail('文件已改变，请重新下载。', 'FILE_CHANGED', 409);
   const target = await targetInThread(thread, id, input);
-  if (target.relative !== input || !target.stat.isFile() || !kind(target.absolute)) {
-    fail('电脑协作只支持授权目录中的文本、图片和 PDF。', 'FILE_NOT_AUTHORIZED');
+  if (target.relative !== input || !target.stat.isFile()) fail('请选择授权目录中的文件。', 'FILE_NOT_AUTHORIZED');
+  if (!isCollaborationFileType(target.absolute, kind(target.absolute))) {
+    fail('电脑协作不支持此文件类型。可下载文本、图片、PDF 以及支持的压缩包、办公文档和科研数据文件。', 'FILE_NOT_AUTHORIZED');
   }
   if (target.stat.size > COLLABORATION_FILE_LIMIT) fail('电脑协作单个文件上限为 1 GiB。', 'FILE_TOO_LARGE', 413);
   const handle = await open(target.canonical, 'r');

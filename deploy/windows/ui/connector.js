@@ -70,8 +70,9 @@
     const registered = paired && state.controlEnabled === true && ['registered', 'ready'].includes(registration?.status);
     const registrationStatus = $('collaborationRegistration');
     registrationStatus.hidden = !registered;
-    registrationStatus.textContent = registered ? t('MCP 已注册 · Codex 工具连接尚未验证') : '';
-    $('collaborationSummary').textContent = collaborationError ? diagnostic(collaborationError)
+    registrationStatus.textContent = registered ? t('✓ MCP 已注册') : '';
+    const summary = $('collaborationSummary');
+    summary.textContent = collaborationError ? diagnostic(collaborationError)
       : !state ? t('正在读取电脑协作设置…')
       : state.paired !== true ? t('需要先配对这台电脑，才能设置电脑协作。')
       : state.registration?.status === 'recovering' ? t('已配对；协作注册正在恢复，请稍后刷新。')
@@ -79,9 +80,11 @@
       : state.featureAvailable === false ? diagnostic(state.error) || t('电脑协作当前不可用，请检查配对状态后重试。')
       : state.error ? diagnostic(state.error)
       : registered && registration.restartCodexRequired ? t('协作连接已修复。请完全退出并重新打开 Codex，配对和授权已保留。')
-      : registered ? t('如果 Codex 显示 Transport closed，请在下方诊断区复制诊断信息。')
       : ['registered', 'ready'].includes(registration?.status) ? '' : diagnostic(registration?.message);
-    $('collaborationSummary').dataset.kind = collaborationError ? 'error' : '';
+    if (/Transport closed/i.test(summary.textContent)) {
+      summary.textContent += ' ' + t('请完全退出并重新打开 Codex。若仍无法连接，请在下方复制诊断信息。');
+    }
+    summary.dataset.kind = collaborationError ? 'error' : '';
     const drawOptions = (container, items, key, selected, emptyText) => {
       const focusedSelection = container.contains(document.activeElement) ? document.activeElement.dataset.selection : undefined;
       container.replaceChildren();

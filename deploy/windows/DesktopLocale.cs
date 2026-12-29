@@ -26,7 +26,6 @@ static class DesktopLocale {
 {"重置未完全完成。已保留无法安全处理的内容；请复制诊断信息并检查 Codex 设置后重试。","The reset did not finish completely. Content that could not be handled safely was kept. Copy diagnostics, check Codex settings, and try again."},
 {"请明确确认重置配对与电脑协作。","Explicitly confirm resetting pairing and collaboration."},
 {"配对身份已改变，请重新选择电脑协作权限后保存。","The paired identity changed. Select collaboration permissions again and save."},
-{"电脑协作配置已注册。Codex 工具连接状态尚未验证；若显示 Transport closed，请复制诊断信息。","Collaboration configuration is registered. The Codex tool connection has not been verified; if it shows Transport closed, copy diagnostics."},
 {"安装已完成。请完全退出并重新打开 Codex，以使用已更新的协作连接。现有配对、授权和工具设置已保留。","Installation completed. Fully quit and reopen Codex to use the updated collaboration connection. Existing pairing, authorization, and tool settings were preserved."},
 {"协作连接已修复。请完全退出并重新打开 Codex，配对和授权已保留。","The collaboration launch configuration was repaired. Fully quit and reopen Codex. Pairing and authorization were preserved."},
 {"电脑协作连接仍指向另一个安装目录。Codex 配置、工具设置和配对已完整保留，请先核对安装路径与工具限制后重试。","The collaboration connection still points to another installation. Codex settings, tool preferences, and pairing were preserved. Check the installation path and tool restrictions before retrying."},

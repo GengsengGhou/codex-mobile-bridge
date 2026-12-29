@@ -1,7 +1,8 @@
 import { realpath, lstat, access } from 'node:fs/promises';
 import { resolve, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { effectivePolicy, readPrivate, reservePrivate, localBridge, validRoot, UUID, fail, definitiveRejection, FILE_CHUNK_BYTES, FILE_CHUNK_KIND } from './collaboration-common.mjs';
+import { effectivePolicy, readPrivate, reservePrivate, localBridge, validRoot, UUID, fail, definitiveRejection,
+  FILE_CHUNK_BYTES, FILE_CHUNK_KIND, COLLABORATION_FILE_LIMIT, DOWNLOAD_ONLY_EXTENSIONS, isCollaborationFileType } from './collaboration-common.mjs';
 
 const operations = new Set(['capabilities', 'projects', 'threads', 'read', 'status', 'create', 'send', 'receipt', 'stop', 'files', 'file']);
 const fields = ['operation', 'projectId', 'threadId', 'operationId', 'prompt', 'title', 'cursor', 'turnId', 'turnLimit', 'path', 'kind'];
@@ -65,7 +66,8 @@ export function createCollaborationExecutor({ root, config, configPath = resolve
     if (!UUID.test(sourceDeviceId || '') || targetDeviceId !== config.deviceId || !request || Object.keys(request).some(k => !fields.includes(k)) || !operations.has(request.operation)) fail('INVALID_COLLABORATION_REQUEST', 400);
     await policy(sourceDeviceId);
     const q = request, source = sourceDeviceId;
-    if (q.operation === 'capabilities') return { version: 1, deviceId: config.deviceId, operations: [...operations], fileTransfer: FILE_CHUNK_KIND };
+    if (q.operation === 'capabilities') return { version: 1, deviceId: config.deviceId, operations: [...operations],
+      fileTransfer: FILE_CHUNK_KIND, downloadOnlyExtensions: DOWNLOAD_ONLY_EXTENSIONS };
     if (q.operation === 'projects') return { projects: await projects(source) };
     if (q.operation === 'receipt') return serialized(() => lookup(source, q.operationId));
     if (q.operation === 'threads') {
@@ -140,11 +142,16 @@ export function createCollaborationExecutor({ root, config, configPath = resolve
           ...(control.statusOnly ? { statusOnly: true } : {}), ...(control.code ? { code: control.code } : {}) };
       }
     } else {
-      if (q.operation === 'files') output = await bridge(source, `/api/threads/${q.threadId}/files?path=${encodeURIComponent(q.path)}`);
-      else {
+      if (q.operation === 'files') {
+        output = await bridge(source, `/api/threads/${q.threadId}/files?path=${encodeURIComponent(q.path)}`);
+        if (!Array.isArray(output.entries)) fail('DESKTOP_PROTOCOL_ERROR', 502);
+        output.entries = output.entries.map(item => ({
+          ...item, downloadable: item.type === 'file' && item.size <= COLLABORATION_FILE_LIMIT && isCollaborationFileType(item.path, item.previewKind),
+        }));
+      } else {
         const path = `/api/threads/${q.threadId}/file?path=${encodeURIComponent(q.path)}`;
         const info = await bridge(source, path);
-        if (!['text', 'image', 'pdf'].includes(info.previewKind) || info.path !== q.path) fail('FILE_NOT_AUTHORIZED');
+        if (info.path !== q.path || !isCollaborationFileType(info.path, info.previewKind)) fail('FILE_NOT_AUTHORIZED');
         if (info.size > FILE_CHUNK_BYTES) fail('FILE_TOO_LARGE', 413, '请更新发起下载的电脑连接器，以支持最大 1 GiB 的文件。');
         await thread(source, q.threadId); await policy(source);
         const bytes = await bridge(source, path + '&mode=download', undefined, { binary: true, maxBytes: FILE_CHUNK_BYTES });

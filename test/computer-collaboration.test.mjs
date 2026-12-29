@@ -126,6 +126,7 @@ test('real Hub + dual connectors + MCP stdio: authorized native tasks, durable r
   const rpc = (method, params) => { const rpcId = ++nextId; return new Promise((yes, no) => { const timer = setTimeout(() => no(new Error('MCP timeout')), 30000); waiters.set(rpcId, item => { clearTimeout(timer); waiters.delete(rpcId); yes(item); }); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: rpcId, method, params }) + '\n'); }); };
   assert.equal((await rpc('initialize', { protocolVersion: '2025-03-26' })).result.serverInfo.version, packageVersion);
   const tools = (await rpc('tools/list', {})).result.tools; assert.equal(tools.length, 12); assert.ok(!tools.some(t => /approve|http|proxy/.test(t.name)));
+  assert.match(tools.find(tool => tool.name === 'collaboration_download').description, /\.zip.*\.xlsx.*\.gdx.*\.parquet/);
   const transcript = await rpc('tools/call', { name: 'collaboration_read', arguments: { deviceId: B.config.deviceId, threadId: id } }); assert.equal(JSON.parse(transcript.result.content[0].text).thread.id, id);
   child.stdin.end(); await new Promise(yes => child.on('exit', yes));
   } finally { if (child.exitCode === null) child.kill(); }
@@ -152,7 +153,7 @@ test('MCP downloads a multi-part file through the Hub, polls one transfer and ve
   assert.equal(hub.relay.fileBandwidth.bytesPerSecond, 10 * 1024 * 1024);
   if (!fullSize) hub.relay.fileBandwidth.bytesPerSecond = 100 * 1024 * 1024;
   const block = Buffer.alloc(1024 * 1024, 0x41);
-  const source = resolve(B.project.path, '统计结果.csv');
+  const source = resolve(B.project.path, '统计结果.ZIP');
   const expected = createHash('sha256');
   const file = await open(source, 'wx');
   try {
@@ -163,7 +164,7 @@ test('MCP downloads a multi-part file through the Hub, polls one transfer and ve
     }
     if (!fullSize) { expected.update('tail'); await file.writeFile('tail'); }
   } finally { await file.close(); }
-  const args = { deviceId: B.config.deviceId, threadId: B.first, path: '统计结果.csv' };
+  const args = { deviceId: B.config.deviceId, threadId: B.first, path: '统计结果.ZIP' };
   const downloadId = randomUUID();
   const cut = (fullSize ? 512 : 1) * block.length;
   const moduleUrl = new URL('../scripts/collaboration-client.mjs', import.meta.url).href;
@@ -223,6 +224,55 @@ test('MCP downloads a multi-part file through the Hub, polls one transfer and ve
   }
 });
 
+test('archives, office files and scientific data transfer as opaque bytes without enabling previews', async t => {
+  const { A, B, root } = await dual(t);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const device = B.config.deviceId, threadId = B.first;
+  const client = createCollaborationClient({ root: A.root });
+  const allowed = ['ZIP', 'rar', '7z', 'tar', 'tar.gz', 'gz', 'tgz', 'doc', 'docx', 'xls', 'XLSX', 'ppt', 'pptx',
+    'gdx', 'nc', 'nc4', 'h5', 'hdf5', 'rds', 'parquet'];
+  const blocked = ['zip.exe', 'bin', 'xlsx.lnk', 'docm', 'xlsm', 'zipx'];
+  const data = Buffer.from([0, 128, 255, 9, 10, 13, 0, 4]);
+  for (const suffix of [...allowed, ...blocked]) await writeFile(resolve(B.project.path, 'results.' + suffix), data);
+  await writeFile(resolve(B.project.path, 'credentials.zip'), data);
+  const list = await client.call(device, { operation: 'files', threadId, path: '' });
+  assert.ok(!list.entries.some(item => item.path === 'credentials.zip'));
+  const capabilities = await client.call(device, { operation: 'capabilities' });
+  for (const suffix of allowed) {
+    const path = 'results.' + suffix;
+    const item = list.entries.find(item => item.path === path);
+    assert.equal(item.downloadable, true, path);
+    assert.equal(item.previewKind, null, path);
+    assert.ok(capabilities.downloadOnlyExtensions.includes('.' + suffix.toLowerCase().split('.').at(-1)));
+    const part = await client.call(device, { operation: 'file', threadId, path, kind: 'file-chunks-v1' });
+    assert.deepEqual(part.bytes, data, path);
+  }
+  for (const suffix of blocked) {
+    const path = 'results.' + suffix;
+    assert.equal(list.entries.find(item => item.path === path).downloadable, false);
+    await assert.rejects(client.call(device, { operation: 'file', threadId, path, kind: 'file-chunks-v1' }), { code: 'FILE_NOT_AUTHORIZED' });
+  }
+  await assert.rejects(client.call(device, { operation: 'file', threadId, path: 'credentials.zip', kind: 'file-chunks-v1' }), { code: 'FILE_FORBIDDEN' });
+  await assert.rejects(localBridge(B.config, `/api/threads/${threadId}/file?path=results.ZIP&mode=preview`), { code: 'PREVIEW_UNSUPPORTED' });
+  const small = await client.call(device, { operation: 'file', threadId, path: 'results.ZIP' });
+  assert.deepEqual(Buffer.from(small.bytes, 'base64'), data);
+  const result = await client.download(device, threadId, 'results.tar.gz');
+  assert.deepEqual(await readFile(result.localPath), data);
+  assert.ok(result.localPath.endsWith('results.tar.gz'));
+  assert.equal((await readdir(resolve(A.root, '.local/collaboration-downloads'))).length, 1);
+});
+
+test('a peer with the original file allowlist prompts an upgrade on the computer holding the archive', async t => {
+  const { A, B, root } = await dual(t);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const client = createCollaborationClient({ root: A.root, fetchImpl: async (url, options) => {
+    if (JSON.parse(options.body).operation === 'capabilities') return Response.json({ fileTransfer: 'file-chunks-v1' });
+    return Response.json({ code: 'FILE_NOT_AUTHORIZED', error: 'old file policy' }, { status: 403 });
+  } });
+  await assert.rejects(client.download(B.config.deviceId, B.first, 'report.zip'), { code: 'FILE_NOT_AUTHORIZED', message: /存放.*5\.1\.0/ });
+  await assert.rejects(client.download(B.config.deviceId, B.first, 'report.exe'), { code: 'FILE_NOT_AUTHORIZED', message: 'old file policy' });
+});
+
 test('file parts reject changed files, lost permissions, invalid offsets and corrupt checksums without publishing partial downloads', async t => {
   const { A, B, hub, root } = await dual(t);
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -238,8 +288,8 @@ test('file parts reject changed files, lost permissions, invalid offsets and cor
   await assert.rejects(localBridge(B.config, `/api/threads/${id}/file?path=report.pdf&mode=collaboration-chunk`), { code: 'COLLABORATION_NOT_AUTHORIZED' });
   await writeFile(resolve(B.project.path, 'private.key'), 'secret');
   await assert.rejects(client.download(device, id, 'private.key'), { code: 'FILE_FORBIDDEN' });
-  await writeFile(resolve(B.project.path, 'archive.zip'), data);
-  await assert.rejects(client.download(device, id, 'archive.zip'), { code: 'FILE_NOT_AUTHORIZED' });
+  await writeFile(resolve(B.project.path, 'archive.zip.exe'), data);
+  await assert.rejects(client.download(device, id, 'archive.zip.exe'), { code: 'FILE_NOT_AUTHORIZED' });
   const policyPath = resolve(B.root, '.local/computer-collaboration.json');
   const policy = await readPrivate(policyPath);
   for (const [error, change] of [

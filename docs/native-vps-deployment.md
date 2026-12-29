@@ -54,7 +54,7 @@ systemctl is-active caddy
 
 ## 3. 下载、上传并校验服务器包
 
-从同一发行版下载 Hub 部署包和校验清单。可在自己的电脑用浏览器下载后上传，也可按下方命令直接在 VPS 下载。[下载 v5.0.0 Hub 部署包](https://github.com/GengsengGhou/codex-mobile-bridge/releases/download/v5.0.0/codex-device-hub.tar.gz) · [SHA-256 校验清单](https://github.com/GengsengGhou/codex-mobile-bridge/releases/download/v5.0.0/SHA256SUMS)
+从同一发行版下载 Hub 部署包和校验清单。可在自己的电脑用浏览器下载后上传，也可按下方命令直接在 VPS 下载。[下载 v5.1.0 Hub 部署包](https://github.com/GengsengGhou/codex-mobile-bridge/releases/download/v5.1.0/codex-device-hub.tar.gz) · [SHA-256 校验清单](https://github.com/GengsengGhou/codex-mobile-bridge/releases/download/v5.1.0/SHA256SUMS)
 
 先在 VPS root shell 创建上传目录：
 
@@ -72,7 +72,7 @@ scp codex-device-hub.tar.gz SHA256SUMS root@VPS_IP:/root/codex-hub-release/
 
 ```bash
 cd /root/codex-hub-release
-release_tag=v5.0.0
+release_tag=v5.1.0
 release_url="https://github.com/GengsengGhou/codex-mobile-bridge/releases/download/$release_tag"
 curl -fL --proto '=https' --tlsv1.2 "$release_url/codex-device-hub.tar.gz" -o codex-device-hub.tar.gz
 curl -fL --proto '=https' --tlsv1.2 "$release_url/SHA256SUMS" -o SHA256SUMS
